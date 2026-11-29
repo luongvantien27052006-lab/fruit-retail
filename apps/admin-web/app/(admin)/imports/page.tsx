@@ -261,7 +261,7 @@ export default function ImportsPage() {
                       <td>{r.row}</td>
                       <td>{ROW_VI[r.status]}</td>
                       <td className="mono">{r.key ?? '—'}</td>
-                      <td>{r.field ? fieldLabel(r.field) : '—'}</td>
+                      <td>{r.field ? fieldLabel(r.field, job.type) : '—'}</td>
                       <td className="wrap">
                         {r.message ?? ''}
                         {r.duplicate_of ? ` (trùng ${r.duplicate_of})` : ''}

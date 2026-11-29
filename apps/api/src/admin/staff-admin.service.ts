@@ -219,7 +219,10 @@ export class StaffAdminService {
       }
       if (b.status !== undefined && b.status !== before.user.status) {
         if (before.user.status === 'LOCKED')
-          throw new AppError('INVALID_STATE_TRANSITION', 'Tài khoản đang bị khóa — bấm Mở khóa trước');
+          throw new AppError(
+            'INVALID_STATE_TRANSITION',
+            'Tài khoản đang bị khóa — cần mở khóa tài khoản trước rồi làm lại',
+          );
         const p = this.principal();
         const has2fa = p.userType === 'MASTER' || p.userType === 'VIEWER';
         if (has2fa && !(p.stepUpUntil && p.stepUpUntil.getTime() > Date.now()))

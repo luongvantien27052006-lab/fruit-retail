@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { SALE_TYPE_VI } from '../src/catalog/catalog-rules';
-import { CATALOG_COLUMNS, CatalogRow, SupplierRow, templateXlsx } from '../src/imports/import-columns';
+import { CATALOG_COLUMNS, CatalogRow, rowIssues, SupplierRow, templateXlsx } from '../src/imports/import-columns';
 import { readSheet } from '../src/imports/xlsx-safe';
 import { SUPPLIER_TYPE_VI } from '../src/org/suppliers.service';
 
@@ -120,5 +120,26 @@ describe('file Excel: kiểu bán / loại nhà cung cấp nhận tên tiếng V
     expect(cells.join('\n')).not.toMatch(/\b(WEIGHT|PIECE_FIXED|SKU|PLU|NCC)\b/);
     expect(cells).toContain(SALE_TYPE_VI.WEIGHT);
     expect(wb.worksheets[0]?.name).toBe('Mặt hàng');
+  });
+});
+
+describe('báo lỗi từng dòng: tên cột + câu tiếng Việt (không khóa code, không chữ tiếng Anh của thư viện)', () => {
+  const labels = Object.fromEntries(CATALOG_COLUMNS.map((c) => [c.key, c.label]));
+  const issues = (v: Record<string, unknown>) => {
+    const r = CatalogRow.safeParse(v);
+    if (r.success) throw new Error('phải lỗi');
+    return rowIssues(r.error, labels);
+  };
+  it('ô bắt buộc trống, chữ quá dài, số ngoài khoảng', () => {
+    const empty = issues({ product: 'Cam', sku_code: 'CAM-1', name: 'Cam', sale_unit_type: 'Bán cân' });
+    expect(empty[0]).toMatchObject({ field: 'category', label: 'Danh mục', message: 'bắt buộc, không để trống' });
+    const long = issues({ ...base, product: 'x'.repeat(201), sale_unit_type: 'Bán cân' });
+    expect(long[0]?.message).toBe('tối đa 200 ký tự');
+    const neg = issues({ ...base, sale_unit_type: 'Bán cân', tare_g: -1 });
+    expect(neg[0]).toMatchObject({ label: 'Bì (gam)', message: 'phải từ 0 đến 20.000' });
+    for (const i of [...empty, ...long, ...neg]) {
+      expect(i.message).not.toMatch(/[A-Za-z]{4,}/);
+      expect(i.label).not.toMatch(/_/);
+    }
   });
 });

@@ -92,7 +92,7 @@ export async function bff<T = unknown>(path: string, method = 'GET', body?: unkn
 
 const FIELD_VI: Record<string, string> = {
   reason: 'lý do (3–500 ký tự)',
-  name: 'tên (tối đa 100 ký tự)',
+  name: 'tên',
   email: 'email',
   pairing_code: 'mã ghép',
   store_id: 'mã cửa hàng',
@@ -103,7 +103,7 @@ const FIELD_VI: Record<string, string> = {
   viewer_profile_id: 'hồ sơ xem',
   new_password: 'mật khẩu mới',
   current_password: 'mật khẩu hiện tại',
-  code: 'mã 6 số',
+  code: 'mã',
 };
 
 /**
@@ -159,10 +159,28 @@ export const DATA_FIELD_VI: Readonly<Record<string, string>> = {
   sort: 'Thứ tự',
   bytes: 'Dung lượng file',
   mime: 'Loại file',
+  code: 'Mã',
+  name: 'Tên',
 };
 
-/** tên trường cho người dùng; không có trong bảng ⇒ chữ chung (không lộ khóa code) */
-export const fieldLabel = (k: string): string => DATA_FIELD_VI[k] ?? FIELD_VI[k] ?? 'dữ liệu khác';
+/** Tên cột riêng theo loại file nhập (mã / tên khác nhau giữa mặt hàng và nhà cung cấp). */
+const IMPORT_FIELD_VI: Readonly<Record<'CATALOG' | 'SUPPLIER', Readonly<Record<string, string>>>> = {
+  CATALOG: { name: 'Tên mặt hàng' },
+  SUPPLIER: { code: 'Mã nhà cung cấp', name: 'Tên nhà cung cấp', type: 'Loại nhà cung cấp' },
+};
+
+/**
+ * Tên trường cho người dùng (đầu câu / ô bảng — viết hoa đầu); `importType` ⇒ tên cột đúng loại file nhập. Không có trong
+ * bảng ⇒ chữ chung (không lộ khóa code).
+ */
+export const fieldLabel = (k: string, importType?: 'CATALOG' | 'SUPPLIER'): string =>
+  (importType ? IMPORT_FIELD_VI[importType][k] : undefined) ?? DATA_FIELD_VI[k] ?? 'Dữ liệu khác';
+
+/** tên trường đứng giữa câu (sau dấu hai chấm) — viết thường đầu thống nhất */
+const inSentence = (f: string) => {
+  const t = FIELD_VI[f] ?? DATA_FIELD_VI[f] ?? 'dữ liệu khác';
+  return t.charAt(0).toLowerCase() + t.slice(1);
+};
 
 /** Thông điệp cho người dùng; lỗi dữ liệu (400) nêu rõ trường sai thay vì câu chung chung (review cổng CP03). */
 export function errorText(e: unknown): string {
@@ -173,8 +191,7 @@ export function errorText(e: unknown): string {
     const fields = (Array.isArray(d.issues) ? d.issues.map((i) => String(i.path ?? '')) : [])
       .map((f) => f.split('.').pop() ?? f)
       .filter((f, i, a) => f && a.indexOf(f) === i);
-    if (fields.length)
-      return `${e.error.message}: ${fields.map((f) => FIELD_VI[f] ?? DATA_FIELD_VI[f] ?? 'dữ liệu khác').join(', ')}`;
+    if (fields.length) return `${e.error.message}: ${fields.map(inSentence).join(', ')}`;
   }
   return e.error.message;
 }

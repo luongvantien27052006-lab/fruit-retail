@@ -121,8 +121,19 @@ const cellText = z.preprocess((v) => str(v as Cell), text(200));
 const cellOptText = (max: number) => z.preprocess((v) => str(v as Cell) ?? null, optText(max));
 const cellCode = (re: RegExp, msg: string) =>
   z.preprocess((v) => str(v as Cell)?.toUpperCase(), z.string().regex(re, msg));
+/** số kiểu Việt Nam (20.000) trong câu báo lỗi */
+const vnNum = (n: unknown) =>
+  typeof n === 'number' || typeof n === 'bigint' ? Number(n).toLocaleString('vi-VN') : String(n);
 const cellInt = (lo: number, hi: number) =>
-  z.preprocess(toInt, z.number({ error: 'phải là số nguyên' }).int('phải là số nguyên').min(lo).max(hi).optional());
+  z.preprocess(
+    toInt,
+    z
+      .number({ error: 'phải là số nguyên' })
+      .int('phải là số nguyên')
+      .min(lo, `phải từ ${vnNum(lo)} đến ${vnNum(hi)}`)
+      .max(hi, `phải từ ${vnNum(lo)} đến ${vnNum(hi)}`)
+      .optional(),
+  );
 const TRUE = new Set(['có', 'co', 'x', 'true', '1', 'yes', 'y']);
 const FALSE = new Set(['không', 'khong', 'false', '0', 'no', 'n']);
 const cellBool = z.preprocess(
@@ -242,8 +253,37 @@ export const SupplierRow = z
 export type SupplierRowT = z.infer<typeof SupplierRow>;
 
 /** Lỗi zod của một dòng ⇒ thông điệp ngắn KHÔNG chứa giá trị ô (cột SĐT / số tài khoản không được lặp lại trong báo cáo). */
-export function rowIssues(e: z.ZodError): { field: string; message: string }[] {
-  return e.issues.map((i) => ({ field: String(i.path[0] ?? ''), message: i.message.slice(0, 200) }));
+const VI_CHARS = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+
+/**
+ * Câu báo lỗi tiếng Việt cho một ô: giữ câu riêng của dự án (đã tiếng Việt); câu mặc định tiếng Anh của zod (để trống,
+ * quá dài, ngoài khoảng, sai kiểu) ⇒ dịch kèm giới hạn cụ thể (Tiến 2026-11-30: không chữ tiếng Anh / khóa code).
+ */
+function issueVi(i: z.core.$ZodIssue): string {
+  if (VI_CHARS.test(i.message)) return i.message;
+  const x = i as unknown as { code: string; input?: unknown; minimum?: unknown; maximum?: unknown; origin?: string };
+  const text = x.origin === 'string';
+  if (x.code === 'invalid_type')
+    return x.input === undefined || x.input === null ? 'bắt buộc, không để trống' : 'sai kiểu dữ liệu';
+  if (x.code === 'too_small')
+    return text
+      ? Number(x.minimum) <= 1
+        ? 'bắt buộc, không để trống'
+        : `tối thiểu ${vnNum(x.minimum)} ký tự`
+      : `nhỏ nhất là ${vnNum(x.minimum)}`;
+  if (x.code === 'too_big') return text ? `tối đa ${vnNum(x.maximum)} ký tự` : `lớn nhất là ${vnNum(x.maximum)}`;
+  return 'giá trị không hợp lệ';
+}
+
+/** lỗi từng ô của một dòng: khóa (để web định vị), tên cột tiếng Việt, câu báo tiếng Việt */
+export function rowIssues(
+  e: z.ZodError,
+  labels: Readonly<Record<string, string>> = {},
+): { field: string; label: string; message: string }[] {
+  return e.issues.map((i) => {
+    const field = String(i.path[0] ?? '');
+    return { field, label: labels[field] ?? 'Ô', message: issueVi(i).slice(0, 200) };
+  });
 }
 
 // ───────── file mẫu ─────────

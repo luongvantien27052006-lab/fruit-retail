@@ -369,8 +369,8 @@ export class ImportProcessor {
 
   // ───────── phân loại ─────────
 
-  private parseError(row: number, e: import('zod').ZodError): Plan<never> {
-    const issues = rowIssues(e);
+  private parseError(row: number, e: import('zod').ZodError, type: ImportType): Plan<never> {
+    const issues = rowIssues(e, Object.fromEntries(columnsOf(type).map((c) => [c.key, c.label])));
     return {
       row,
       kind: 'report',
@@ -378,7 +378,7 @@ export class ImportProcessor {
         row,
         status: 'ERROR',
         ...(issues[0]?.field ? { field: issues[0].field } : {}),
-        message: issues.map((i) => `${i.field}: ${i.message}`).join('; '),
+        message: issues.map((i) => `${i.label}: ${i.message}`).join('; '),
       },
     };
   }
@@ -410,7 +410,7 @@ export class ImportProcessor {
     const barcodeOwner = new Map(byBarcode.map((u) => [u.barcode as string, u.sku.skuCode]));
     const firstRow = new Map<string, number>();
     return parsed.map(({ row, p }): Plan<CatalogRowT> => {
-      if (!p.success) return this.parseError(row, p.error);
+      if (!p.success) return this.parseError(row, p.error, 'CATALOG');
       const v = p.data;
       const keys = [
         ['sku_code', v.sku_code],
@@ -467,7 +467,7 @@ export class ImportProcessor {
     );
     const firstRow = new Map<string, number>();
     return parsed.map(({ row, p }): Plan<SupplierRowT> => {
-      if (!p.success) return this.parseError(row, p.error);
+      if (!p.success) return this.parseError(row, p.error, 'SUPPLIER');
       const v = p.data;
       const prev = firstRow.get(v.code);
       if (prev === undefined) firstRow.set(v.code, row);

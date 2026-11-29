@@ -142,7 +142,7 @@ const cellBool = z.preprocess(
     if (s === undefined) return undefined;
     return TRUE.has(s) ? true : FALSE.has(s) ? false : 'sai';
   },
-  z.boolean({ error: 'có / không' }).optional(),
+  z.boolean({ error: 'chỉ ghi có hoặc không' }).optional(),
 );
 /** tiền: số nguyên đồng (ô số nguyên, hoặc chữ "45.000" / "45,000" / "45.000 đ") ⇒ bigint; 45000.5 ⇒ lỗi (C2) */
 const cellVnd = z.preprocess(
@@ -259,6 +259,7 @@ const VI_CHARS = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽê
  * Câu báo lỗi tiếng Việt cho một ô: giữ câu riêng của dự án (đã tiếng Việt); câu mặc định tiếng Anh của zod (để trống,
  * quá dài, ngoài khoảng, sai kiểu) ⇒ dịch kèm giới hạn cụ thể (Tiến 2026-11-30: không chữ tiếng Anh / khóa code).
  */
+// LƯU Ý: câu riêng của dự án PHẢI có chữ tiếng Việt có dấu — câu không dấu bị coi là câu mặc định của zod và bị thay.
 function issueVi(i: z.core.$ZodIssue): string {
   if (VI_CHARS.test(i.message)) return i.message;
   const x = i as unknown as { code: string; input?: unknown; minimum?: unknown; maximum?: unknown; origin?: string };
@@ -282,8 +283,38 @@ export function rowIssues(
 ): { field: string; label: string; message: string }[] {
   return e.issues.map((i) => {
     const field = String(i.path[0] ?? '');
-    return { field, label: labels[field] ?? 'Ô', message: issueVi(i).slice(0, 200) };
+    const label = labels[field] ?? 'Ô';
+    let message = dropLabel(issueVi(i), label);
+    // đường dẫn danh mục: lỗi nằm ở một cấp (path [category, chỉ số]) ⇒ nói rõ là từng cấp
+    if (field === 'category' && i.path.length > 1 && i.code === 'too_big') message = `mỗi cấp ${message}`;
+    return { field, label, message: message.slice(0, 200) };
   });
+}
+
+const fold = (s: string) =>
+  s
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\s*\(.*?\)\s*/g, ' ')
+    .trim();
+
+/**
+ * Báo cáo ghép "<tên cột>: <câu>" ⇒ bỏ phần tên trường ĐÃ có sẵn ở đầu câu riêng của dự án (review vòng 3: "Mã mặt hàng:
+ * mã mặt hàng: …", "Mã cân: Mã cân 5 chữ số"). Câu gốc vẫn dùng nguyên ở chỗ khác (validation API).
+ */
+function dropLabel(message: string, label: string): string {
+  const l = fold(label);
+  const m = /^([^:]{1,40}):\s*(.+)$/s.exec(message);
+  if (m?.[1] && m[2]) {
+    const p = fold(m[1]);
+    if (p && (l.includes(p) || p.includes(l))) return m[2];
+  }
+  // "Mã cân 5 chữ số" / "Mã cân khác 00000" — câu bắt đầu đúng bằng tên cột
+  if (l && fold(message).startsWith(`${l} `)) {
+    const rest = message.slice(l.length).trim();
+    if (rest) return rest;
+  }
+  return message;
 }
 
 // ───────── file mẫu ─────────

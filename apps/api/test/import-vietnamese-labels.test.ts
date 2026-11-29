@@ -1,7 +1,14 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { SALE_TYPE_VI } from '../src/catalog/catalog-rules';
-import { CATALOG_COLUMNS, CatalogRow, rowIssues, SupplierRow, templateXlsx } from '../src/imports/import-columns';
+import {
+  CATALOG_COLUMNS,
+  CatalogRow,
+  rowIssues,
+  SUPPLIER_COLUMNS,
+  SupplierRow,
+  templateXlsx,
+} from '../src/imports/import-columns';
 import { readSheet } from '../src/imports/xlsx-safe';
 import { SUPPLIER_TYPE_VI } from '../src/org/suppliers.service';
 
@@ -141,5 +148,45 @@ describe('báo lỗi từng dòng: tên cột + câu tiếng Việt (không khó
       expect(i.message).not.toMatch(/[A-Za-z]{4,}/);
       expect(i.label).not.toMatch(/_/);
     }
+  });
+});
+
+describe('báo lỗi từng dòng: không lặp tên cột ("Mã mặt hàng: mã mặt hàng: …")', () => {
+  const cat = Object.fromEntries(CATALOG_COLUMNS.map((c) => [c.key, c.label]));
+  const sup = Object.fromEntries(SUPPLIER_COLUMNS.map((c) => [c.key, c.label]));
+  const msgs = (
+    schema: typeof CatalogRow | typeof SupplierRow,
+    v: Record<string, unknown>,
+    labels: Record<string, string>,
+  ) => {
+    const r = schema.safeParse(v);
+    if (r.success) throw new Error('phải lỗi');
+    return rowIssues(r.error, labels).map((i) => `${i.label}: ${i.message}`);
+  };
+  it('mã, kiểu bán, mã vạch, mã cân, giá, loại / số tài khoản nhà cung cấp, đường dẫn danh mục, ô có / không', () => {
+    const lines = [
+      ...msgs(CatalogRow, { ...base, sku_code: 'mã sai!', sale_unit_type: 'bán ký' }, cat),
+      ...msgs(CatalogRow, { ...base, sale_unit_type: 'Bán cân', barcode: '1', scale_plu: '00000' }, cat),
+      ...msgs(
+        CatalogRow,
+        { ...base, sale_unit_type: 'Bán cân', scale_plu: '12', retail_price: 'abc', sold_by_scale: 'hm' },
+        cat,
+      ),
+      ...msgs(CatalogRow, { ...base, category: `Trái cây > ${'x'.repeat(101)}`, sale_unit_type: 'Bán cân' }, cat),
+      ...msgs(
+        SupplierRow,
+        { code: 'sai!', name: 'Vườn', type: 'gì đó', account_number: '12', account_holder: 'A' },
+        sup,
+      ),
+    ];
+    expect(lines.length).toBeGreaterThanOrEqual(10);
+    for (const l of lines) {
+      const [label, ...rest] = l.split(': ');
+      const body = rest.join(': ').toLowerCase();
+      expect(body.startsWith((label ?? '').toLowerCase().replace(/\s*\(.*\)$/, '')), l).toBe(false);
+    }
+    expect(lines).toContain('Mã cân: khác 00000');
+    expect(lines.some((l) => l === 'Danh mục: mỗi cấp tối đa 100 ký tự')).toBe(true);
+    expect(lines.some((l) => l.includes('chỉ ghi có hoặc không'))).toBe(true);
   });
 });

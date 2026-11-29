@@ -287,7 +287,7 @@ function SupplierPanel({ s, onSaved }: { s: Supplier; onSaved: (s: Supplier) => 
     void a.run(async () => {
       await bff(`/api/admin/suppliers/${s.id}/skus/${skuId}`, 'PUT', { supplier_sku_code: code });
       await loadSkus();
-      return 'Đã gắn SKU';
+      return 'Đã gắn mặt hàng';
     });
   }
 
@@ -340,13 +340,13 @@ function SupplierPanel({ s, onSaved }: { s: Supplier; onSaved: (s: Supplier) => 
         </div>
       </form>
 
-      <h2 className="mt16">SKU nhà cung cấp này bán</h2>
+      <h2 className="mt16">Mặt hàng nhà cung cấp này bán</h2>
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>SKU</th>
-              <th>Mã bên NCC</th>
+              <th>Mặt hàng</th>
+              <th>Mã bên nhà cung cấp</th>
               <th>Gắn lúc</th>
               <th>
                 <span className="sr-only">Thao tác</span>
@@ -367,7 +367,7 @@ function SupplierPanel({ s, onSaved }: { s: Supplier; onSaved: (s: Supplier) => 
                       type="button"
                       className="secondary"
                       disabled={a.busy}
-                      aria-label={`Sửa mã NCC của ${k.sku_code}`}
+                      aria-label={`Sửa mã bên nhà cung cấp của ${k.sku_code}`}
                       onClick={() => {
                         const c = window.prompt(
                           'Mã hàng bên nhà cung cấp (để trống = không có):',
@@ -387,7 +387,7 @@ function SupplierPanel({ s, onSaved }: { s: Supplier; onSaved: (s: Supplier) => 
                         void a.run(async () => {
                           await bff(`/api/admin/suppliers/${s.id}/skus/${k.sku_id}`, 'DELETE');
                           await loadSkus();
-                          return 'Đã bỏ SKU';
+                          return 'Đã bỏ mặt hàng';
                         })
                       }
                     >
@@ -400,7 +400,7 @@ function SupplierPanel({ s, onSaved }: { s: Supplier; onSaved: (s: Supplier) => 
             {!skus.length && (
               <tr>
                 <td colSpan={4} className="muted">
-                  Chưa gắn SKU
+                  Chưa gắn mặt hàng
                 </td>
               </tr>
             )}
@@ -420,7 +420,7 @@ function SupplierPanel({ s, onSaved }: { s: Supplier; onSaved: (s: Supplier) => 
         }}
       >
         <label className="grow">
-          Tìm SKU để gắn
+          Tìm mặt hàng để gắn
           <input name="q" maxLength={100} />
         </label>
         <button type="submit" className="secondary">

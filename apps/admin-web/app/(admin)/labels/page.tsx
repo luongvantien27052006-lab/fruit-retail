@@ -18,7 +18,7 @@ export default function LabelsPage() {
           [
             ['shelf', 'In tem giá kệ'],
             ['rules', 'Quy tắc mã vạch'],
-            ['plu', 'File PLU cho cân'],
+            ['plu', 'File mã cân cho máy cân'],
           ] as const
         ).map(([k, vi]) => (
           <button key={k} type="button" aria-pressed={tab === k} onClick={() => setTab(k)}>
@@ -72,7 +72,7 @@ function ShelfTab() {
     } else {
       if (!picked.size) {
         e.preventDefault();
-        return a.setErr('Chọn ít nhất một SKU');
+        return a.setErr('Chọn ít nhất một mặt hàng');
       }
       body['sku_ids'] = [...picked.keys()];
     }
@@ -95,8 +95,9 @@ function ShelfTab() {
       <h1>In tem giá kệ</h1>
       <Alert text={a.err} />
       <p className="muted">
-        Hàng cân luôn in giá/kg + PLU. Hàng đếm in theo "Đơn vị in" chọn bên dưới (vd quả lẻ cho kệ hàng lẻ, hộp cho kệ
-        hàng hộp); giá = giá riêng của đơn vị, không có thì giá SKU × quy đổi. Không chọn cửa hàng = giá chung.
+        Hàng cân luôn in giá/kg + mã cân. Hàng đếm in theo "Đơn vị in" chọn bên dưới (ví dụ quả lẻ cho kệ hàng lẻ, hộp
+        cho kệ hàng hộp); giá = giá riêng của đơn vị, không có thì giá mặt hàng × quy đổi. Không chọn cửa hàng = giá
+        chung.
       </p>
       <form method="post" action="/bff/labels" target="labels-frame" onSubmit={onSubmit}>
         <input type="hidden" name="payload" ref={payload} />
@@ -125,14 +126,14 @@ function ShelfTab() {
             <select name="unit_mode" defaultValue="BASE">
               <option value="BASE">Đơn vị lẻ (quả, cái…)</option>
               <option value="PACK">Hộp / thùng (không có thì đơn vị lẻ)</option>
-              <option value="BOTH">Cả hai — 2 tem mỗi SKU có hộp</option>
+              <option value="BOTH">Cả hai — 2 tem cho mặt hàng có hộp</option>
             </select>
           </label>
           <label>
             Chọn hàng theo
             <select value={by} onChange={(e) => setBy(e.target.value as 'category' | 'skus')}>
               <option value="category">Cả danh mục</option>
-              <option value="skus">Từng SKU</option>
+              <option value="skus">Từng mặt hàng</option>
             </select>
           </label>
           {by === 'category' && (
@@ -153,7 +154,7 @@ function ShelfTab() {
           <>
             <div className="row">
               <label className="grow">
-                Tìm SKU
+                Tìm mặt hàng
                 <input
                   id="shelf-q"
                   maxLength={100}
@@ -184,7 +185,7 @@ function ShelfTab() {
                             checked={picked.has(s.id)}
                             onChange={(e) => {
                               const on = e.target.checked;
-                              if (on && picked.size >= 500) return a.setErr('Tối đa 500 SKU mỗi lần in');
+                              if (on && picked.size >= 500) return a.setErr('Tối đa 500 mặt hàng mỗi lần in');
                               setPicked((cur) => {
                                 const m = new Map(cur);
                                 if (on) m.set(s.id, s);
@@ -311,7 +312,7 @@ function RulesTab() {
       if (r['ok']) {
         const sku = r['sku'] as { sku_code: string; name: string } | null;
         setDecoded(
-          `Khớp ${String(r['rule'])}: PLU ${String(r['plu'] ?? '—')}, ${r['grams'] !== null ? `${String(r['grams'])} g` : ''}${r['amount'] !== null ? ` ${String(r['amount'])}đ` : ''} ⇒ ${sku ? `${sku.sku_code} ${sku.name}` : 'không thấy SKU đang dùng'}`,
+          `Khớp ${String(r['rule'])}: mã cân ${String(r['plu'] ?? '—')}, ${r['grams'] !== null ? `${String(r['grams'])} gam` : ''}${r['amount'] !== null ? ` ${String(r['amount'])}đ` : ''} ⇒ ${sku ? `${sku.sku_code} ${sku.name}` : 'không thấy mặt hàng đang bán'}`,
         );
       } else
         setDecoded(
@@ -328,8 +329,9 @@ function RulesTab() {
       <Alert text={a.err} />
       <Alert text={a.notice} kind="notice" />
       <p className="muted">
-        Máy quét thử các quy tắc ĐANG BẬT từ trên xuống. Tem cân bắt đầu 20–29, vd{' '}
-        <span className="mono">20{'{PLU:5}{W:5}{C}'}</span>.
+        Máy quét thử các quy tắc ĐANG BẬT từ trên xuống. Tem cân bắt đầu bằng 20–29, ví dụ{' '}
+        <span className="mono">20{'{PLU:5}{W:5}{C}'}</span>. Ký hiệu trong mẫu: {'{PLU:5}'} = mã cân 5 chữ số, {'{W:5}'}{' '}
+        = khối lượng (gam) 5 chữ số, {'{P:5}'} = tiền 5 chữ số, {'{C}'} = chữ số kiểm cuối mã vạch.
       </p>
       <div className="table-wrap">
         <table>
@@ -373,7 +375,7 @@ function RulesTab() {
                 <td>{RULE_TYPE_VI[r.type] ?? r.type}</td>
                 <td className="mono">
                   {r.pattern}
-                  {r.ean13_checksum ? ' · EAN-13' : ''}
+                  {r.ean13_checksum ? ' · kiểm số mã vạch 13 số' : ''}
                   {r.value_scale !== 1 ? ` · ×${r.value_scale}` : ''}
                 </td>
                 <td>
@@ -450,7 +452,7 @@ function RulesTab() {
           </select>
         </label>
         <label className="check">
-          <input type="checkbox" name="ean13_checksum" defaultChecked /> Kiểm số EAN-13
+          <input type="checkbox" name="ean13_checksum" defaultChecked /> Kiểm số kiểm của mã vạch 13 số
         </label>
         <div>
           <button type="submit" disabled={a.busy}>
@@ -479,15 +481,15 @@ function PluTab() {
       });
       setSkipped(r.skipped_no_price);
       saveUrl(r.url);
-      return `Đã xuất ${r.rows} PLU (link tải hiệu lực 60 giây)`;
+      return `Đã xuất ${r.rows} mã cân (đường dẫn tải hiệu lực 60 giây)`;
     });
   }
   return (
     <div className="card">
-      <h1>File PLU cho cân</h1>
+      <h1>File mã cân cho máy cân</h1>
       <Alert text={a.err} />
       <Alert text={a.notice} kind="notice" />
-      <p className="muted">Chỉ SKU bán qua cân có PLU và có giá; mỗi lần xuất được ghi nhật ký.</p>
+      <p className="muted">Chỉ mặt hàng bán qua cân, có mã cân và có giá; mỗi lần xuất được ghi nhật ký.</p>
       <form onSubmit={run} className="grid">
         <label>
           Cửa hàng
@@ -503,13 +505,13 @@ function PluTab() {
         <label>
           Định dạng
           <select name="format" defaultValue="CSV">
-            <option value="CSV">CSV (UTF-8)</option>
+            <option value="CSV">Tệp văn bản (mở được bằng Excel)</option>
             <option value="XLSX">Excel</option>
           </select>
         </label>
         <div>
           <button type="submit" disabled={a.busy}>
-            Xuất file PLU
+            Xuất file mã cân
           </button>
         </div>
       </form>

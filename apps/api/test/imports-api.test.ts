@@ -362,7 +362,7 @@ describe('Nhập / xuất Excel (CP04 lát 5)', () => {
     expect(t.headers['content-type']).toContain(XLSX);
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(t.body as ArrayBuffer);
-    expect(wb.worksheets[0]?.getRow(1).getCell(1).value).toBe('Danh mục (category) *');
+    expect(wb.worksheets[0]?.getRow(1).getCell(1).value).toBe('Danh mục *');
 
     const ex = await e.master.post('/admin/catalog-exports', { list: 'skus' });
     expect(ex.status).toBe(201);
@@ -372,7 +372,7 @@ describe('Nhập / xuất Excel (CP04 lát 5)', () => {
     const wb2 = new ExcelJS.Workbook();
     await wb2.xlsx.load(await got.arrayBuffer());
     const head = (wb2.worksheets[0]?.getRow(1).values as unknown[]).slice(1, CATALOG_COLUMNS.length + 1);
-    expect(head).toEqual(CATALOG_COLUMNS.map((c) => `${c.label} (${c.key})`));
+    expect(head).toEqual(CATALOG_COLUMNS.map((c) => c.label));
 
     await e.master.post('/admin/suppliers', {
       code: `EXP${e.hex()}`,

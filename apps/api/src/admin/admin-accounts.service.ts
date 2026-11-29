@@ -155,7 +155,8 @@ export class AdminAccountsService {
   /** Xóa 2FA + mã khôi phục + thử thách MFA đang mở, thu hồi mọi phiên ⇒ lần đăng nhập sau phải đăng ký 2FA lại. */
   async resetTwoFactor(id: string, reason: string) {
     const p = this.principal();
-    if (id.toLowerCase() === p.userId) throw new AppError('ACTION_FORBIDDEN', 'Không tự reset 2FA của chính mình');
+    if (id.toLowerCase() === p.userId)
+      throw new AppError('ACTION_FORBIDDEN', 'Không tự đặt lại xác thực hai lớp của chính mình');
     await this.authLock(id);
     const u = await this.tx.user.findUnique({ where: { id }, select: { type: true, totpEnabledAt: true } });
     if (!u || (u.type !== 'MASTER' && u.type !== 'VIEWER')) throw notFound();

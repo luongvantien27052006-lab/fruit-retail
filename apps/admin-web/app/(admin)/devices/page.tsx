@@ -65,7 +65,7 @@ export default function DevicesPage() {
   function activate(id: string) {
     const pairing = window.prompt('Mã ghép hiện trên thiết bị (10 ký tự):');
     if (!pairing) return;
-    const raw = window.prompt('Tên thiết bị (vd Quầy 1, tối đa 100 ký tự):');
+    const raw = window.prompt('Tên thiết bị (ví dụ Quầy 1, tối đa 100 ký tự):');
     if (raw === null) return;
     const name = raw.trim() || undefined;
     if (name && name.length > 100) {
@@ -93,7 +93,7 @@ export default function DevicesPage() {
   return (
     <>
       <div className="card">
-        <h1>Thiết bị POS</h1>
+        <h1>Máy bán hàng tại quầy</h1>
         <Alert text={err} />
         <div className="table-wrap">
           <table>

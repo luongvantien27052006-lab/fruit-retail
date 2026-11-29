@@ -9,7 +9,7 @@ const CODE = z
   .string()
   .trim()
   .transform((v) => v.toUpperCase())
-  .pipe(z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,31}$/, 'mã NCC: chữ HOA/số/_- (tối đa 32)'));
+  .pipe(z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,31}$/, 'mã nhà cung cấp: chữ HOA/số/_- (tối đa 32)'));
 /** SĐT: kiểm định dạng VN ở service (chuẩn hóa E.164) */
 const Phone = z
   .string()

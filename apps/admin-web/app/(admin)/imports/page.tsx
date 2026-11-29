@@ -6,7 +6,7 @@ import { dt } from '../../../lib/client/format';
 import type { ImportJob } from '../../../lib/client/types';
 import { useAction } from '../../../lib/client/use-action';
 
-const TYPE_VI = { CATALOG: 'Danh mục (SKU + giá)', SUPPLIER: 'Nhà cung cấp' } as const;
+const TYPE_VI = { CATALOG: 'Danh mục (mặt hàng + giá)', SUPPLIER: 'Nhà cung cấp' } as const;
 const MODE_VI = {
   SKIP: 'Bỏ qua dòng trùng',
   UPDATE: 'Cập nhật dòng trùng',
@@ -20,7 +20,7 @@ const STATUS_VI: Record<ImportJob['status'], string> = {
 };
 const ROW_VI = { CREATED: 'Tạo mới', UPDATED: 'Cập nhật', SKIPPED: 'Bỏ qua', ERROR: 'Lỗi' } as const;
 const LISTS = [
-  ['skus', 'SKU + giá'],
+  ['skus', 'Mặt hàng + giá'],
   ['categories', 'Danh mục'],
   ['suppliers', 'Nhà cung cấp'],
   ['stores', 'Cửa hàng'],
@@ -91,7 +91,7 @@ export default function ImportsPage() {
     const input = e.currentTarget.elements.namedItem('file') as HTMLInputElement | null;
     const file = input?.files?.[0];
     if (!file) return a.setErr('Chọn file .xlsx');
-    if (file.size > 5 * 1024 * 1024) return a.setErr('File tối đa 5 MB');
+    if (file.size > 5 * 1024 * 1024) return a.setErr('File tối đa 5 megabyte');
     void a.run(async () => {
       const f = await uploadFile(
         'IMPORT_XLSX',
@@ -130,7 +130,7 @@ export default function ImportsPage() {
     void a.run(async () => {
       const r = await bff<{ url: string; rows: number }>('/api/admin/catalog-exports', 'POST', { list });
       saveUrl(r.url);
-      return `Đã xuất ${r.rows} dòng (link tải hiệu lực 60 giây)`;
+      return `Đã xuất ${r.rows} dòng (đường dẫn tải hiệu lực 60 giây)`;
     });
   }
 
@@ -173,7 +173,7 @@ export default function ImportsPage() {
             </select>
           </label>
           <label>
-            File .xlsx (≤ 5 MB)
+            File Excel (tối đa 5 megabyte)
             <input
               name="file"
               type="file"

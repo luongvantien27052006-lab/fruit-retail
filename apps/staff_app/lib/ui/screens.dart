@@ -123,7 +123,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 key: const Key('device_name'),
                 controller: _name,
                 decoration: const InputDecoration(
-                  labelText: 'Tên máy (vd Quầy 1)',
+                  labelText: 'Tên máy (ví dụ Quầy 1)',
                 ),
                 maxLength: 100,
                 validator: (v) =>
@@ -169,7 +169,7 @@ class PendingScreen extends StatelessWidget {
       title: 'Chờ kích hoạt',
       children: [
         const Text(
-          'Quản lý mở trang quản lý → Thiết bị POS → Kích hoạt, và nhập mã ghép dưới đây (đọc từ màn hình máy này):',
+          'Quản lý mở trang quản lý → Máy bán hàng tại quầy → Kích hoạt, và nhập mã ghép dưới đây (đọc từ màn hình máy này):',
         ),
         const SizedBox(height: 16),
         SelectableText(
@@ -284,7 +284,9 @@ class _PinScreenState extends State<PinScreen> {
               TextFormField(
                 key: const Key('pin'),
                 controller: _pin,
-                decoration: const InputDecoration(labelText: 'PIN 6 số'),
+                decoration: const InputDecoration(
+                  labelText: 'Mã số cá nhân (6 chữ số)',
+                ),
                 obscureText: true,
                 keyboardType: TextInputType.number,
                 inputFormatters: [
@@ -293,8 +295,9 @@ class _PinScreenState extends State<PinScreen> {
                 ],
                 autocorrect: false,
                 enableSuggestions: false,
-                validator: (v) =>
-                    pinRe.hasMatch(v ?? '') ? null : 'PIN gồm đúng 6 số',
+                validator: (v) => pinRe.hasMatch(v ?? '')
+                    ? null
+                    : 'Mã số cá nhân gồm đúng 6 chữ số',
                 onFieldSubmitted: (_) => _submit(),
               ),
             ],

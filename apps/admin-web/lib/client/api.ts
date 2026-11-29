@@ -99,7 +99,7 @@ const FIELD_VI: Record<string, string> = {
   warehouse_id: 'mã kho',
   staff_code: 'mã nhân viên',
   full_name: 'họ tên',
-  pin: 'PIN',
+  pin: 'mã số cá nhân',
   viewer_profile_id: 'hồ sơ xem',
   new_password: 'mật khẩu mới',
   current_password: 'mật khẩu hiện tại',
@@ -187,7 +187,7 @@ export async function downloadBlob(path: string, filename: string): Promise<void
 /** Mở URL tải (presigned 60 s của kho file) — CHỈ http(s) (không bao giờ javascript:/data:). */
 export function saveUrl(url: string, filename?: string): void {
   if (!/^(https?:|blob:)/i.test(url))
-    throw new ApiFailure({ status: 502, code: 'INTERNAL_ERROR', message: 'URL tải không hợp lệ' });
+    throw new ApiFailure({ status: 502, code: 'INTERNAL_ERROR', message: 'Đường dẫn tải không hợp lệ' });
   const a = document.createElement('a');
   a.href = url;
   if (filename) a.download = filename;

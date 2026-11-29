@@ -4,6 +4,7 @@ import { TransactionHost } from '@nestjs-cls/transactional';
 import ExcelJS from 'exceljs';
 import { ClsService } from 'nestjs-cls';
 import { v7 as uuidv7 } from 'uuid';
+import { SALE_TYPE_VI, type SaleUnitType } from '../catalog/catalog-rules';
 import type { Principal } from '../common/access';
 import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
@@ -12,8 +13,19 @@ import { ScopeService } from '../common/scope.service';
 import { DOWNLOAD_TTL_S, EXPORT_XLSX_KIND, XLSX_MIME } from '../files/files.service';
 import type { ImportJob } from '../generated/prisma/client';
 import { ObjectStorage } from '../infra/object-storage.service';
+import { SUPPLIER_TYPE_VI, type SupplierType } from '../org/suppliers.service';
 import { CATALOG_COLUMNS, type ImportType, SUPPLIER_COLUMNS } from './import-columns';
 import type { DupMode } from './import-processor';
+
+/** tên loại vị trí trên file xuất (khớp màn quản lý — không hiện mã tiếng Anh) */
+const LOCATION_TYPE_VI: Record<string, string> = {
+  STORAGE: 'Kho chứa',
+  COLD_ROOM: 'Phòng lạnh',
+  SHELF: 'Kệ bán',
+  CHILLER: 'Tủ mát',
+  RIPENING: 'Khu ủ chín',
+  IN_TRANSIT: 'Đang vận chuyển',
+};
 
 export const IMPORT_EVENT = 'catalog.import_requested';
 export const EXPORT_LISTS = ['skus', 'categories', 'suppliers', 'stores', 'locations'] as const;
@@ -232,7 +244,7 @@ export class ImportsService {
   }> {
     const take = MAX_EXPORT_ROWS + 1;
     const h = (cols: readonly { key: string; label: string }[], extra: { key: string; header: string }[] = []) => [
-      ...cols.map((c) => ({ key: c.key, header: `${c.label} (${c.key})`, text: TEXT_COLS.has(c.key) })),
+      ...cols.map((c) => ({ key: c.key, header: c.label, text: TEXT_COLS.has(c.key) })),
       ...extra,
     ];
     switch (list) {
@@ -252,14 +264,14 @@ export class ImportsService {
           // giá lẻ chỉ khi có price:read (API giá tách quyền khỏi catalog:read — review bảo mật lát 5 N3)
           headers: h(
             p.permissions.has('price:read') ? CATALOG_COLUMNS : CATALOG_COLUMNS.filter((c) => c.key !== 'retail_price'),
-            [{ key: 'archived', header: 'Đã lưu trữ (archived)' }],
+            [{ key: 'archived', header: 'Đã lưu trữ' }],
           ),
           rows: skus.map((s) => ({
             category: cats.get(s.product.categoryId) ?? '',
             product: s.product.name,
             sku_code: s.skuCode,
             name: s.name,
-            sale_unit_type: s.saleUnitType,
+            sale_unit_type: SALE_TYPE_VI[s.saleUnitType as SaleUnitType] ?? s.saleUnitType,
             ...(p.permissions.has('price:read')
               ? { retail_price: (s.retailPricePerKg ?? s.retailPricePerUnit)?.toString() ?? null }
               : {}),
@@ -283,9 +295,9 @@ export class ImportsService {
         const rows = await this.tx.category.findMany({ orderBy: [{ sort: 'asc' }, { name: 'asc' }], take });
         return {
           headers: [
-            { key: 'path', header: 'Đường dẫn (path)' },
-            { key: 'sort', header: 'Thứ tự (sort)' },
-            { key: 'archived', header: 'Đã lưu trữ (archived)' },
+            { key: 'path', header: 'Đường dẫn' },
+            { key: 'sort', header: 'Thứ tự' },
+            { key: 'archived', header: 'Đã lưu trữ' },
           ],
           rows: rows
             .map((c) => ({ path: cats.get(c.id) ?? c.name, sort: c.sort, archived: yesNo(c.archivedAt !== null) }))
@@ -299,18 +311,18 @@ export class ImportsService {
           headers: h(
             SUPPLIER_COLUMNS.filter((c) => !['phone', 'account_number', 'account_holder', 'bank_name'].includes(c.key)),
             [
-              { key: 'has_phone', header: 'Có SĐT (has_phone)' },
+              { key: 'has_phone', header: 'Có số điện thoại' },
               // như API: thông tin ngân hàng chỉ cho supplier:write
               ...(p.permissions.has('supplier:write')
-                ? [{ key: 'has_bank_account', header: 'Có tài khoản NH (has_bank_account)' }]
+                ? [{ key: 'has_bank_account', header: 'Có tài khoản ngân hàng' }]
                 : []),
-              { key: 'archived', header: 'Đã lưu trữ (archived)' },
+              { key: 'archived', header: 'Đã lưu trữ' },
             ],
           ),
           rows: rows.map((s) => ({
             code: s.code,
             name: s.name,
-            type: s.type,
+            type: SUPPLIER_TYPE_VI[s.type as SupplierType] ?? s.type,
             contact_name: s.contactName,
             payment_terms_days: s.paymentTermsDays,
             note: s.note,
@@ -329,24 +341,24 @@ export class ImportsService {
         });
         return {
           headers: [
-            { key: 'code', header: 'Mã (code)', text: true },
-            { key: 'name', header: 'Tên (name)' },
-            { key: 'address', header: 'Địa chỉ (address)' },
-            { key: 'status', header: 'Trạng thái (status)' },
-            { key: 'pos_status', header: 'Bán tại quầy (pos_status)' },
-            { key: 'app_status', header: 'Nhận đơn app (app_status)' },
-            { key: 'app_capacity_per_hour', header: 'Năng lực đơn/giờ (app_capacity_per_hour)' },
-            { key: 'lat', header: 'Vĩ độ (lat)' },
-            { key: 'lng', header: 'Kinh độ (lng)' },
-            { key: 'archived', header: 'Đã lưu trữ (archived)' },
+            { key: 'code', header: 'Mã', text: true },
+            { key: 'name', header: 'Tên' },
+            { key: 'address', header: 'Địa chỉ' },
+            { key: 'status', header: 'Trạng thái' },
+            { key: 'pos_status', header: 'Bán tại quầy' },
+            { key: 'app_status', header: 'Nhận đơn qua ứng dụng' },
+            { key: 'app_capacity_per_hour', header: 'Năng lực đơn/giờ' },
+            { key: 'lat', header: 'Vĩ độ' },
+            { key: 'lng', header: 'Kinh độ' },
+            { key: 'archived', header: 'Đã lưu trữ' },
           ],
           rows: rows.map((s) => ({
             code: s.code,
             name: s.name,
             address: s.address,
-            status: s.status,
-            pos_status: s.posStatus,
-            app_status: s.appStatus,
+            status: s.status === 'ACTIVE' ? 'Hoạt động' : 'Ngừng',
+            pos_status: s.posStatus === 'OPEN' ? 'Mở' : 'Đóng',
+            app_status: s.appStatus === 'ONLINE' ? 'Nhận đơn' : 'Tạm dừng',
             app_capacity_per_hour: s.appCapacityPerHour,
             lat: s.lat,
             lng: s.lng,
@@ -364,18 +376,18 @@ export class ImportsService {
         });
         return {
           headers: [
-            { key: 'owner', header: 'Cửa hàng / kho (owner)', text: true },
-            { key: 'code', header: 'Mã (code)', text: true },
-            { key: 'name', header: 'Tên (name)' },
-            { key: 'type', header: 'Loại (type)' },
-            { key: 'sort', header: 'Thứ tự lộ trình (sort)' },
-            { key: 'archived', header: 'Đã lưu trữ (archived)' },
+            { key: 'owner', header: 'Cửa hàng / kho', text: true },
+            { key: 'code', header: 'Mã', text: true },
+            { key: 'name', header: 'Tên' },
+            { key: 'type', header: 'Loại' },
+            { key: 'sort', header: 'Thứ tự lộ trình' },
+            { key: 'archived', header: 'Đã lưu trữ' },
           ],
           rows: rows.map((l) => ({
-            owner: l.store ? `CH ${l.store.code}` : `KHO ${l.warehouse?.code ?? ''}`,
+            owner: l.store ? `Cửa hàng ${l.store.code}` : `Kho ${l.warehouse?.code ?? ''}`,
             code: l.code,
             name: l.name,
-            type: l.type,
+            type: LOCATION_TYPE_VI[l.type] ?? l.type,
             sort: l.sort,
             archived: yesNo(l.archivedAt !== null),
           })),

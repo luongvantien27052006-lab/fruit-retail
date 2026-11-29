@@ -255,7 +255,7 @@ export async function inspectXlsx(buf: Buffer): Promise<void> {
             entry.uncompressedSize > 1024 * 1024 &&
             entry.uncompressedSize > XLSX_LIMITS.maxRatio * Math.max(1, entry.compressedSize)
           )
-            throw new XlsxRejected('ZIP_BOMB', 'Tỉ lệ nén bất thường (nghi zip bomb)');
+            throw new XlsxRejected('ZIP_BOMB', 'Tỉ lệ nén bất thường (nghi file nén độc hại)');
           if (entry.uncompressedSize > XLSX_LIMITS.maxEntryUncompressed)
             throw new XlsxRejected('TOO_LARGE', 'File giải nén quá lớn');
           if (/^xl\/(worksheets|chartsheets)\/[^/]+\.xml$/i.test(name) && ++sheets > XLSX_LIMITS.maxSheets)
@@ -314,7 +314,16 @@ export interface SheetRow {
 export async function readSheet(
   buf: Buffer,
   keys: readonly string[],
+  /** tên cột tiếng Việt (khóa ⇒ tên) — tiêu đề đúng tên này (bỏ dấu `*`, khác hoa thường / khoảng trắng) cũng khớp */
+  labels: Readonly<Record<string, string>> = {},
 ): Promise<{ rows: SheetRow[]; missing: string[] }> {
+  const norm = (s: string) =>
+    s
+      .replace(/\*\s*$/, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+  const byLabel = new Map(Object.entries(labels).map(([k, l]) => [norm(l), k]));
   await inspectXlsx(buf);
   const wb = new ExcelJS.Workbook();
   try {
@@ -347,7 +356,7 @@ export async function readSheet(
     const t = cellValue(c.value);
     if (typeof t !== 'string') return;
     const m = /\(([a-z_]+)\)\s*\*?\s*$/.exec(t) ?? /^\s*([a-z_]+)\s*\*?\s*$/.exec(t);
-    const k = m?.[1];
+    const k = m?.[1] ?? byLabel.get(norm(t));
     if (!k || !keys.includes(k)) return;
     if (seen.has(k)) throw new XlsxRejected('DUPLICATE_COLUMN', `Cột ${k} xuất hiện hai lần`);
     seen.add(k);

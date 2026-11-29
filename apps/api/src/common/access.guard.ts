@@ -62,7 +62,7 @@ export class AccessGuard implements CanActivate {
     if (stepUp && !has2fa && !stepUp.staffExempt)
       throw new AppError('STEP_UP_REQUIRED', 'Thao tác này cần tài khoản có xác thực 2 lớp');
     if (stepUp && has2fa && !(principal.stepUpUntil && principal.stepUpUntil.getTime() > Date.now()))
-      throw new AppError('STEP_UP_REQUIRED', 'Cần xác thực lại mã 2FA cho thao tác này');
+      throw new AppError('STEP_UP_REQUIRED', 'Cần nhập lại mã xác thực hai lớp cho thao tác này');
     if (this.reflector.get<boolean>(MASTER_ONLY_KEY, ctx.getHandler()) && principal.userType !== 'MASTER')
       throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được thực hiện');
     if (access.kind === 'authenticated') return true;

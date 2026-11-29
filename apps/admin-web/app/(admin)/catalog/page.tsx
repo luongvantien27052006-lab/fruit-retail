@@ -26,7 +26,7 @@ export default function CatalogPage() {
         {(
           [
             ['tree', 'Danh mục & sản phẩm'],
-            ['skus', 'SKU'],
+            ['skus', 'Mặt hàng'],
             ['units', 'Đơn vị tính'],
           ] as const
         ).map(([k, vi]) => (
@@ -403,14 +403,14 @@ function SkusTab() {
       const sku = await bff<Sku>('/api/admin/skus', 'POST', body);
       form.reset();
       await load();
-      return `Đã tạo SKU ${sku.sku_code} — đặt giá ở trang chi tiết`;
+      return `Đã tạo mặt hàng ${sku.sku_code} — đặt giá ở trang chi tiết`;
     });
   }
 
   return (
     <>
       <div className="card">
-        <h1>SKU</h1>
+        <h1>Mặt hàng</h1>
         <Alert text={a.err} />
         <Alert text={a.notice} kind="notice" />
         <form
@@ -426,8 +426,8 @@ function SkusTab() {
             <input value={q} onChange={(e) => setQ(e.target.value)} maxLength={100} />
           </label>
           <label className="check mb0">
-            <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Gồm SKU đã lưu
-            trữ
+            <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Gồm mặt hàng đã
+            lưu trữ
           </label>
           <button type="submit" disabled={a.busy}>
             Tìm
@@ -440,7 +440,7 @@ function SkusTab() {
                 <th>Mã</th>
                 <th>Tên</th>
                 <th>Kiểu bán</th>
-                <th>PLU</th>
+                <th>Mã cân</th>
                 <th>Giá lẻ chung</th>
               </tr>
             </thead>
@@ -466,7 +466,7 @@ function SkusTab() {
               {!items.length && (
                 <tr>
                   <td colSpan={5} className="muted">
-                    Không có SKU
+                    Không có mặt hàng
                   </td>
                 </tr>
               )}
@@ -481,9 +481,9 @@ function SkusTab() {
       </div>
 
       <div className="card">
-        <h2>Tạo SKU</h2>
+        <h2>Tạo mặt hàng</h2>
         <p className="muted">
-          Mã SKU, kiểu bán và hệ số quy đổi không sửa được sau khi tạo — nhập sai thì lưu trữ rồi tạo SKU mới.
+          Mã mặt hàng, kiểu bán và hệ số quy đổi không sửa được sau khi tạo — nhập sai thì lưu trữ rồi tạo mặt hàng mới.
         </p>
         <form onSubmit={create}>
           <div className="grid">
@@ -501,11 +501,11 @@ function SkusTab() {
               </select>
             </label>
             <label>
-              Mã SKU
+              Mã mặt hàng
               <input name="sku_code" required maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,31}" />
             </label>
             <label>
-              Tên SKU
+              Tên mặt hàng
               <input name="name" required maxLength={200} />
             </label>
             <label>
@@ -536,7 +536,7 @@ function SkusTab() {
             {weighted && (
               <>
                 <label>
-                  PLU cân (5 số)
+                  Mã cân (5 chữ số)
                   <input name="scale_plu" inputMode="numeric" pattern="\d{5}" maxLength={5} />
                 </label>
                 <label className="check">
@@ -547,19 +547,19 @@ function SkusTab() {
             {!noWeight && (
               <>
                 <label>
-                  Trọng lượng chuẩn (g){type === 'PACK_FIXED' ? ' — bắt buộc' : ''}
+                  Trọng lượng chuẩn (gam){type === 'PACK_FIXED' ? ' — bắt buộc' : ''}
                   <input name="std_weight_g" inputMode="numeric" required={type === 'PACK_FIXED'} />
                 </label>
                 <label>
-                  Cân tối thiểu (g)
+                  Cân tối thiểu (gam)
                   <input name="weight_min_g" inputMode="numeric" />
                 </label>
                 <label>
-                  Cân tối đa (g)
+                  Cân tối đa (gam)
                   <input name="weight_max_g" inputMode="numeric" />
                 </label>
                 <label>
-                  Bì (g)
+                  Bì (gam)
                   <input name="tare_g" inputMode="numeric" />
                 </label>
               </>
@@ -572,7 +572,7 @@ function SkusTab() {
             )}
           </div>
           <button type="submit" disabled={a.busy}>
-            Tạo SKU
+            Tạo mặt hàng
           </button>
         </form>
       </div>
@@ -597,7 +597,7 @@ function UnitsTab() {
     const form = e.currentTarget;
     const f = new FormData(form);
     const fixed = parseIntOrNull(String(f.get('fixed_g') ?? ''));
-    if (fixed === undefined) return a.setErr('Khối lượng cố định phải là số nguyên (g)');
+    if (fixed === undefined) return a.setErr('Khối lượng cố định phải là số nguyên (gam)');
     void a.run(async () => {
       await bff('/api/admin/units', 'POST', {
         code: String(f.get('code') ?? '').trim(),

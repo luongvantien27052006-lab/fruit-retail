@@ -424,7 +424,7 @@ export class AuthService {
    */
   async changePassword(p: Principal, current: string, next: string): Promise<{ revoked_sessions: number }> {
     if (p.userType !== 'MASTER' && p.userType !== 'VIEWER')
-      throw new AppError('ACTION_FORBIDDEN', 'Chỉ tài khoản Master/Viewer đổi mật khẩu ở đây');
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ tài khoản Master / Admin chỉ xem đổi mật khẩu ở đây');
     if (next.length < PASSWORD_MIN || next.length > MAX_SECRET_LEN)
       throw new AppError('INVALID_REQUEST', `Mật khẩu mới ${PASSWORD_MIN}–${MAX_SECRET_LEN} ký tự`, {
         field: 'new_password',
@@ -543,14 +543,17 @@ export class AuthService {
     const u = await this.adminUser(p, true);
     if (u.mustChangePassword) throw passwordChangeRequired();
     if (u.totpEnabledAt)
-      throw new AppError('INVALID_STATE_TRANSITION', '2FA đã bật — cần Master reset trước khi đăng ký lại');
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        'Xác thực hai lớp đã bật — cần Master đặt lại trước khi đăng ký lại',
+      );
     const secret = generateSecret(); // 20 byte, base32
     // có điều kiện: 2FA vừa được bật song song ⇒ không ghi đè secret (S2)
     const w = await this.tx.user.updateMany({
       where: { id: u.id, totpEnabledAt: null },
       data: { totpSecretEnc: this.cipher.encrypt(secret, totpAad(u.id)) },
     });
-    if (w.count !== 1) throw new AppError('INVALID_STATE_TRANSITION', '2FA đã bật');
+    if (w.count !== 1) throw new AppError('INVALID_STATE_TRANSITION', 'Xác thực hai lớp đã bật');
     await this.ao.recordAudit({ action: 'auth.totp_setup', resourceType: 'user', resourceId: u.id });
     return {
       secret,
@@ -568,7 +571,10 @@ export class AuthService {
     // (3) transaction: khóa dòng user, đọc lại, secret phải là secret đã kiểm ở (1) (setup chen vào ⇒ 409).
     const pre = await this.adminUser(p);
     if (pre.totpEnabledAt || !pre.totpSecretEnc)
-      throw new AppError('INVALID_STATE_TRANSITION', 'Chưa bắt đầu đăng ký 2FA hoặc 2FA đã bật');
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        'Chưa bắt đầu đăng ký xác thực hai lớp hoặc xác thực hai lớp đã bật',
+      );
     const step = totpStep(this.totpSecret(pre, true), code, null);
     if (step === undefined) throw otpInvalid();
     const checkedSecret = Buffer.from(pre.totpSecretEnc);
@@ -586,12 +592,12 @@ export class AuthService {
     const u = await this.adminUser(p, true);
     if (u.mustChangePassword) throw passwordChangeRequired();
     if (u.totpEnabledAt || !u.totpSecretEnc || !checkedSecret.equals(Buffer.from(u.totpSecretEnc)))
-      throw new AppError('INVALID_STATE_TRANSITION', 'Đăng ký 2FA vừa thay đổi — quét lại mã QR mới nhất');
+      throw new AppError('INVALID_STATE_TRANSITION', 'Đăng ký xác thực hai lớp vừa thay đổi — quét lại mã QR mới nhất');
     const enabled = await this.tx.user.updateMany({
       where: { id: u.id, totpEnabledAt: null },
       data: { totpEnabledAt: new Date(), totpLastStep: BigInt(step) },
     });
-    if (enabled.count !== 1) throw new AppError('INVALID_STATE_TRANSITION', '2FA đã bật');
+    if (enabled.count !== 1) throw new AppError('INVALID_STATE_TRANSITION', 'Xác thực hai lớp đã bật');
     const codes = await this.replaceRecoveryCodes(u.id, fresh);
     const amr: Amr[] = ['pwd', 'otp'];
     const live = await this.tx.session.updateMany({ where: { id: p.sessionId, revokedAt: null }, data: { amr } });
@@ -622,12 +628,12 @@ export class AuthService {
   async regenerateRecoveryCodes(p: Principal): Promise<{ recovery_codes: string[] }> {
     // @OwnTransaction (T2): băm trước, transaction sau — không giữ kết nối khi chờ suất Argon2
     const pre = await this.adminUser(p);
-    if (!pre.totpEnabledAt) throw new AppError('INVALID_STATE_TRANSITION', 'Chưa bật 2FA');
+    if (!pre.totpEnabledAt) throw new AppError('INVALID_STATE_TRANSITION', 'Chưa bật xác thực hai lớp');
     const fresh = await this.newRecoveryCodes();
     return this.txHost.withTransaction(async () => {
       // khóa dòng user: hai lần sinh lại song song chạy tuần tự ⇒ chỉ còn đúng 1 bộ 10 mã (kiểm thử lát 3 T6)
       const u = await this.adminUser(p, true);
-      if (!u.totpEnabledAt) throw new AppError('INVALID_STATE_TRANSITION', 'Chưa bật 2FA');
+      if (!u.totpEnabledAt) throw new AppError('INVALID_STATE_TRANSITION', 'Chưa bật xác thực hai lớp');
       const codes = await this.replaceRecoveryCodes(u.id, fresh);
       await this.ao.recordAudit({ action: 'auth.recovery_codes_regenerate', resourceType: 'user', resourceId: u.id });
       return { recovery_codes: codes };
@@ -639,7 +645,7 @@ export class AuthService {
     code: string,
   ): Promise<{ step_up_until: string; access_token: string; access_token_expires_at: string }> {
     const u = await this.adminUser(p);
-    if (!u.totpEnabledAt) throw new AppError('INVALID_STATE_TRANSITION', 'Chưa bật 2FA');
+    if (!u.totpEnabledAt) throw new AppError('INVALID_STATE_TRANSITION', 'Chưa bật xác thực hai lớp');
     let step: number | undefined;
     return this.attempts.run(
       // ADR-030: đếm theo PHIÊN (sai 5 lần ⇒ thu hồi phiên), không bị khóa đăng nhập của tài khoản chặn
@@ -684,7 +690,8 @@ export class AuthService {
   // ───────────────────────────── nội bộ ─────────────────────────────
 
   private async adminUser(p: Principal, lockRow = false): Promise<UserAuthRow> {
-    if (!isAdmin(p.userType)) throw new AppError('ACTION_FORBIDDEN', '2FA chỉ dành cho tài khoản Master/Viewer');
+    if (!isAdmin(p.userType))
+      throw new AppError('ACTION_FORBIDDEN', 'Xác thực hai lớp chỉ dành cho tài khoản Master / Admin chỉ xem');
     if (lockRow) await this.tx.$queryRaw`SELECT id FROM core.users WHERE id = ${p.userId}::uuid FOR UPDATE`;
     const u = (await this.tx.user.findUnique({
       where: { id: p.userId },

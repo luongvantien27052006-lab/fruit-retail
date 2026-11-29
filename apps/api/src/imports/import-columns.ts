@@ -1,8 +1,8 @@
 import ExcelJS from 'exceljs';
 import { z } from 'zod';
-import { SALE_UNIT_TYPES } from '../catalog/catalog-rules';
+import { SALE_TYPE_VI } from '../catalog/catalog-rules';
 import { optText, text } from '../org/org-fields';
-import { SUPPLIER_TYPES } from '../org/suppliers.service';
+import { SUPPLIER_TYPE_VI } from '../org/suppliers.service';
 import type { Cell } from './xlsx-safe';
 
 export type ImportType = 'CATALOG' | 'SUPPLIER';
@@ -20,12 +20,12 @@ export const CATALOG_COLUMNS: readonly Column[] = [
     key: 'category',
     label: 'Danh mục',
     required: true,
-    hint: 'Đường dẫn cây, cách nhau bằng " > " — vd "Trái cây > Cam"',
+    hint: 'Đường dẫn cây, cách nhau bằng " > " — ví dụ "Trái cây > Cam"',
   },
-  { key: 'product', label: 'Sản phẩm', required: true, hint: 'Tên sản phẩm trong danh mục — vd "Cam sành"' },
-  { key: 'sku_code', label: 'Mã SKU', required: true, hint: 'Chữ HOA/số/_.- (tối đa 32), duy nhất' },
-  { key: 'name', label: 'Tên SKU', required: true, hint: 'Tên hiển thị khi bán' },
-  { key: 'sale_unit_type', label: 'Kiểu bán', required: true, hint: SALE_UNIT_TYPES.join(' / ') },
+  { key: 'product', label: 'Sản phẩm', required: true, hint: 'Tên sản phẩm trong danh mục — ví dụ "Cam sành"' },
+  { key: 'sku_code', label: 'Mã mặt hàng', required: true, hint: 'Chữ HOA/số/_.- (tối đa 32), duy nhất' },
+  { key: 'name', label: 'Tên mặt hàng', required: true, hint: 'Tên hiển thị khi bán' },
+  { key: 'sale_unit_type', label: 'Kiểu bán', required: true, hint: Object.values(SALE_TYPE_VI).join(' / ') },
   {
     key: 'retail_price',
     label: 'Giá lẻ (đồng)',
@@ -36,7 +36,7 @@ export const CATALOG_COLUMNS: readonly Column[] = [
   { key: 'weight_min_g', label: 'Khối lượng tối thiểu (g)', required: false, hint: '' },
   { key: 'weight_max_g', label: 'Khối lượng tối đa (g)', required: false, hint: '' },
   { key: 'tare_g', label: 'Bì (g)', required: false, hint: '' },
-  { key: 'scale_plu', label: 'PLU cân', required: false, hint: '5 chữ số, duy nhất' },
+  { key: 'scale_plu', label: 'Mã cân', required: false, hint: '5 chữ số, duy nhất' },
   { key: 'sold_by_scale', label: 'Bán qua cân', required: false, hint: 'có / không' },
   { key: 'barcode', label: 'Mã vạch', required: false, hint: 'Mã vạch đơn vị gốc, duy nhất' },
   { key: 'shelf_life_days', label: 'Hạn dùng (ngày)', required: false, hint: '' },
@@ -47,9 +47,9 @@ export const CATALOG_COLUMNS: readonly Column[] = [
 
 /** Cột file nhập NCC — SĐT / số tài khoản được mã hóa khi lưu; báo cáo nhập KHÔNG nhắc lại giá trị này. */
 export const SUPPLIER_COLUMNS: readonly Column[] = [
-  { key: 'code', label: 'Mã NCC', required: true, hint: 'Chữ HOA/số/_- (tối đa 32), duy nhất' },
-  { key: 'name', label: 'Tên NCC', required: true, hint: '' },
-  { key: 'type', label: 'Loại', required: true, hint: SUPPLIER_TYPES.join(' / ') },
+  { key: 'code', label: 'Mã nhà cung cấp', required: true, hint: 'Chữ HOA/số/_- (tối đa 32), duy nhất' },
+  { key: 'name', label: 'Tên nhà cung cấp', required: true, hint: '' },
+  { key: 'type', label: 'Loại', required: true, hint: Object.values(SUPPLIER_TYPE_VI).join(' / ') },
   { key: 'contact_name', label: 'Người liên hệ', required: false, hint: '' },
   { key: 'phone', label: 'Số điện thoại', required: false, hint: 'Số Việt Nam (di động / cố định)' },
   { key: 'bank_name', label: 'Ngân hàng', required: false, hint: '' },
@@ -89,6 +89,30 @@ const toInt = (v: unknown): number | undefined | typeof Number.NaN => {
   const d = /^-?\d{1,3}([.,\s]\d{3})+$/.test(s) ? s.replace(/[.,\s]/g, '') : s;
   return /^-?\d{1,15}$/.test(d) ? Number(d) : Number.NaN;
 };
+/** so tên không phân biệt hoa thường, khoảng trắng, dấu câu (giữ dấu tiếng Việt) */
+const loose = (s: string) => s.toLowerCase().replace(/[\s()/.,·–-]+/g, '');
+/**
+ * Ô chọn giá trị (kiểu bán, loại nhà cung cấp): nhận TÊN TIẾNG VIỆT (đầy đủ hoặc phần trước ngoặc — "Bán cân") hoặc mã
+ * cũ (`WEIGHT`). Không viết tắt trên file người dùng điền (Tiến 2026-11-30).
+ */
+function cellChoice<T extends string>(labels: Record<T, string>, what: string) {
+  const codes = Object.keys(labels) as T[];
+  const byName = new Map<string, T>();
+  for (const c of codes) {
+    byName.set(loose(labels[c]), c);
+    byName.set(loose(labels[c].split(' (')[0] ?? labels[c]), c);
+  }
+  return z.preprocess(
+    (v) => {
+      const s = str(v as Cell);
+      if (s === undefined) return undefined;
+      const up = s.toUpperCase();
+      if ((codes as string[]).includes(up)) return up;
+      return byName.get(loose(s)) ?? s;
+    },
+    z.enum(codes as [T, ...T[]], { error: `${what}: chọn một trong ${codes.map((c) => labels[c]).join(' / ')}` }),
+  );
+}
 const cellText = z.preprocess((v) => str(v as Cell), text(200));
 const cellOptText = (max: number) => z.preprocess((v) => str(v as Cell) ?? null, optText(max));
 const cellCode = (re: RegExp, msg: string) =>
@@ -135,9 +159,9 @@ export const CatalogRow = z.object({
       .pipe(z.array(text(100)).min(1, 'danh mục trống').max(5, 'tối đa 5 cấp')),
   ),
   product: cellText,
-  sku_code: cellCode(/^[A-Z0-9][A-Z0-9_.-]{0,31}$/, 'mã SKU: chữ HOA/số/_.- (tối đa 32)'),
+  sku_code: cellCode(/^[A-Z0-9][A-Z0-9_.-]{0,31}$/, 'mã mặt hàng: chữ HOA/số/_.- (tối đa 32)'),
   name: cellText,
-  sale_unit_type: z.preprocess((v) => str(v as Cell)?.toUpperCase(), z.enum(SALE_UNIT_TYPES)),
+  sale_unit_type: cellChoice(SALE_TYPE_VI, 'kiểu bán'),
   retail_price: cellVnd,
   std_weight_g: cellInt(1, 100_000),
   weight_min_g: cellInt(1, 100_000),
@@ -150,8 +174,8 @@ export const CatalogRow = z.object({
     },
     z
       .string()
-      .regex(/^[0-9]{5}$/, 'PLU 5 chữ số')
-      .refine((x) => x !== '00000', 'PLU khác 00000')
+      .regex(/^[0-9]{5}$/, 'Mã cân 5 chữ số')
+      .refine((x) => x !== '00000', 'Mã cân khác 00000')
       .optional(),
   ),
   sold_by_scale: cellBool,
@@ -179,9 +203,9 @@ export type CatalogRowT = z.infer<typeof CatalogRow>;
 
 export const SupplierRow = z
   .object({
-    code: cellCode(/^[A-Z0-9][A-Z0-9_-]{0,31}$/, 'mã NCC: chữ HOA/số/_- (tối đa 32)'),
+    code: cellCode(/^[A-Z0-9][A-Z0-9_-]{0,31}$/, 'mã nhà cung cấp: chữ HOA/số/_- (tối đa 32)'),
     name: cellText,
-    type: z.preprocess((v) => str(v as Cell)?.toUpperCase(), z.enum(SUPPLIER_TYPES)),
+    type: cellChoice(SUPPLIER_TYPE_VI, 'loại nhà cung cấp'),
     contact_name: cellOptText(100),
     phone: z.preprocess(
       codeText,
@@ -227,7 +251,7 @@ const SAMPLE: Record<ImportType, Record<string, string | number>[]> = {
       product: 'Cam sành',
       sku_code: 'CAM-SANH-KG',
       name: 'Cam sành (kg)',
-      sale_unit_type: 'WEIGHT',
+      sale_unit_type: SALE_TYPE_VI.WEIGHT,
       retail_price: 45000,
       scale_plu: '00101',
       sold_by_scale: 'có',
@@ -237,12 +261,12 @@ const SAMPLE: Record<ImportType, Record<string, string | number>[]> = {
       product: 'Táo Envy',
       sku_code: 'TAO-ENVY-QUA',
       name: 'Táo Envy (quả)',
-      sale_unit_type: 'PIECE_FIXED',
+      sale_unit_type: SALE_TYPE_VI.PIECE_FIXED,
       retail_price: 35000,
       barcode: '8938505970011',
     },
   ],
-  SUPPLIER: [{ code: 'NCC-MAU', name: 'Vườn mẫu (DEV)', type: 'FARM', payment_terms_days: 7 }],
+  SUPPLIER: [{ code: 'VUON-MAU', name: 'Vườn mẫu (DEV)', type: SUPPLIER_TYPE_VI.FARM, payment_terms_days: 7 }],
 };
 
 /** File mẫu .xlsx: sheet dữ liệu (tiêu đề "Tên (khoa)", 1–2 dòng mẫu) + sheet hướng dẫn. */
@@ -250,8 +274,8 @@ export async function templateXlsx(t: ImportType): Promise<Buffer> {
   const cols = columnsOf(t);
   const wb = new ExcelJS.Workbook();
   wb.creator = 'fruit-retail';
-  const ws = wb.addWorksheet(t === 'CATALOG' ? 'SKU' : 'NCC');
-  ws.columns = cols.map((c) => ({ header: `${c.label} (${c.key})${c.required ? ' *' : ''}`, key: c.key, width: 22 }));
+  const ws = wb.addWorksheet(t === 'CATALOG' ? 'Mặt hàng' : 'Nhà cung cấp');
+  ws.columns = cols.map((c) => ({ header: `${c.label}${c.required ? ' *' : ''}`, key: c.key, width: 22 }));
   ws.getRow(1).font = { bold: true };
   for (const r of SAMPLE[t]) ws.addRow(r);
   // mã vạch / PLU / SĐT / số TK là CHUỖI (Excel tự bỏ số 0 đầu nếu để kiểu số)
@@ -264,12 +288,15 @@ export async function templateXlsx(t: ImportType): Promise<Buffer> {
     { header: 'Ghi chú', key: 'hint', width: 80 },
   ];
   help.getRow(1).font = { bold: true };
-  for (const c of cols) help.addRow({ col: `${c.label} (${c.key})`, req: c.required ? 'có' : '', hint: c.hint });
+  for (const c of cols) help.addRow({ col: c.label, req: c.required ? 'có' : '', hint: c.hint });
   help.addRow({});
-  help.addRow({ col: 'Lưu ý', hint: 'Không dùng công thức (file có công thức bị từ chối). Tối đa 5.000 dòng, 5 MB.' });
+  help.addRow({
+    col: 'Lưu ý',
+    hint: 'Không dùng công thức (file có công thức bị từ chối). Tối đa 5.000 dòng, dung lượng tối đa 5 megabyte.',
+  });
   help.addRow({
     col: 'Số',
-    hint: 'Ô số phải là số nguyên (không thập phân). Chữ "1.000" / "1,000" hiểu là một nghìn. Mã vạch, số tài khoản, SĐT: định dạng cột là Chữ (Text).',
+    hint: 'Ô số phải là số nguyên (không thập phân). Chữ "1.000" / "1,000" hiểu là một nghìn. Mã vạch, số tài khoản, số điện thoại: định dạng cột là Chữ (Text).',
   });
   help.addRow({
     col: 'Không nhận',

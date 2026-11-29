@@ -94,7 +94,7 @@ export class CustomerAuthService {
   async request(phoneRaw: string): Promise<{ expires_at: string; resend_after_s: number }> {
     const phone = this.phoneOf(phoneRaw);
     const device = this.deviceOf();
-    if (!this.provider) throw new AppError('CONFIGURATION_NOT_READY', 'Chưa cấu hình nhà cung cấp OTP');
+    if (!this.provider) throw new AppError('CONFIGURATION_NOT_READY', 'Chưa cấu hình nhà cung cấp mã xác minh');
     const ph = phoneHash(this.cipher, phone);
     const phId = Buffer.from(ph).toString('base64url');
     const ip = this.cls.get('ip');
@@ -201,7 +201,10 @@ export class CustomerAuthService {
         return out.value;
       case 'forbidden':
         await this.attempts.log(out.userId, 'DISABLED', ph);
-        throw new AppError('ACTION_FORBIDDEN', 'SĐT này không đăng nhập được ứng dụng khách — liên hệ cửa hàng');
+        throw new AppError(
+          'ACTION_FORBIDDEN',
+          'Số điện thoại này không đăng nhập được ứng dụng khách — liên hệ cửa hàng',
+        );
       case 'bad':
         // chỉ lần nhập thật sự tiêu một lượt của mã (mã do SĐT đó xin — đã bị giới hạn gửi) mới cộng
         await this.limiter.apply([failLimit], { mode: 'add', failOpen: true });

@@ -119,7 +119,7 @@ export default function OrgPage() {
                   <td>
                     {s.archived_at
                       ? 'Đã lưu trữ'
-                      : `${s.status === 'ACTIVE' ? 'Hoạt động' : 'Ngừng'} · POS ${s.pos_status === 'OPEN' ? 'mở' : 'đóng'} · App ${s.app_status === 'ONLINE' ? 'nhận đơn' : 'tạm dừng'}`}
+                      : `${s.status === 'ACTIVE' ? 'Hoạt động' : 'Ngừng'} · Bán tại quầy ${s.pos_status === 'OPEN' ? 'mở' : 'đóng'} · Ứng dụng ${s.app_status === 'ONLINE' ? 'nhận đơn' : 'tạm dừng'}`}
                   </td>
                   <td>
                     <button
@@ -219,7 +219,7 @@ function StorePanel({ store, reload }: { store: Store; reload: () => Promise<voi
     const lat = latS ? Number(latS) : null;
     const lng = lngS ? Number(lngS) : null;
     if ((lat !== null && !Number.isFinite(lat)) || (lng !== null && !Number.isFinite(lng)))
-      return a.setErr('Tọa độ phải là số (vd 21.0285, 105.8542)');
+      return a.setErr('Tọa độ phải là số (ví dụ 21.0285, 105.8542)');
     const cap = parseIntOrNull(s('cap'));
     if (cap === undefined) return a.setErr('Năng lực đơn / giờ phải là số nguyên');
     void a.run(async () => {
@@ -286,7 +286,7 @@ function StorePanel({ store, reload }: { store: Store; reload: () => Promise<voi
               </select>
             </label>
             <label>
-              Bán tại quầy (POS)
+              Bán tại quầy
               <select name="pos_status" defaultValue={store.pos_status}>
                 <option value="OPEN">Mở</option>
                 <option value="CLOSED">Đóng</option>
@@ -301,7 +301,7 @@ function StorePanel({ store, reload }: { store: Store; reload: () => Promise<voi
             </label>
           </div>
           <h2>Giờ mở cửa</h2>
-          <p className="muted">Mỗi ngày tối đa 3 khung, vd 07:00-12:00, 13:00-21:00. Bỏ trống = nghỉ.</p>
+          <p className="muted">Mỗi ngày tối đa 3 khung, ví dụ 07:00-12:00, 13:00-21:00. Bỏ trống = nghỉ.</p>
           <div className="grid">
             {DAYS.map((d) => (
               <label key={d.key}>
@@ -471,7 +471,7 @@ function Registers({ store }: { store: Store }) {
             <input name="code" required maxLength={16} pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,15}" />
           </label>
           <label>
-            Tên (vd Quầy 1)
+            Tên (ví dụ Quầy 1)
             <input name="name" maxLength={100} />
           </label>
           <div>
@@ -705,14 +705,14 @@ function DefaultLocations({ store, rev }: { store: Store; rev: number }) {
 
   return (
     <div className="card">
-      <h2>Vị trí mặc định của SKU</h2>
+      <h2>Vị trí mặc định của mặt hàng</h2>
       <Alert text={a.err} />
       <Alert text={a.notice} kind="notice" />
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>SKU</th>
+              <th>Mặt hàng</th>
               <th>Vị trí</th>
             </tr>
           </thead>
@@ -737,7 +737,7 @@ function DefaultLocations({ store, rev }: { store: Store; rev: number }) {
       </div>
       <form onSubmit={search} className="row mt12">
         <label className="grow">
-          Tìm SKU để đặt vị trí
+          Tìm mặt hàng để đặt vị trí
           <input name="q" maxLength={100} />
         </label>
         <button type="submit" className="secondary">

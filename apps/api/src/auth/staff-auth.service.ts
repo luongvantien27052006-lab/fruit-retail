@@ -17,7 +17,7 @@ import { AccessTokens, randomToken, sha256, STAFF_SESSION_S } from './tokens';
 const invalidPin = () =>
   new AppError(
     'AUTHENTICATION_REQUIRED',
-    'Mã nhân viên hoặc PIN không đúng, tài khoản đang tạm khóa, hoặc không được đăng nhập trên thiết bị này',
+    'Mã nhân viên hoặc mã số cá nhân không đúng, tài khoản đang tạm khóa, hoặc không được đăng nhập trên thiết bị này',
   );
 
 export const normalizeStaffCode = (c: string) => c.normalize('NFC').trim().toUpperCase();

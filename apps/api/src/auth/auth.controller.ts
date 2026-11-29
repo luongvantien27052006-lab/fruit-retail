@@ -35,7 +35,7 @@ export const STAFF_CODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const PinBody = z
   .object({
     staff_code: z.string().regex(STAFF_CODE_RE, 'mã nhân viên 1–32 ký tự chữ/số/_/-'),
-    pin: z.string().regex(/^\d{6}$/, 'PIN 6 chữ số'),
+    pin: z.string().regex(/^\d{6}$/, 'Mã số cá nhân 6 chữ số'),
     device_proof: DeviceProofSchema,
   })
   .strict();
@@ -233,6 +233,7 @@ export class AuthController {
 
 function mfaChallenge(req: Request): string {
   const m = MFA_BEARER_RE.exec(req.headers.authorization ?? '');
-  if (!m?.[1]) throw new AppError('MFA_CHALLENGE_INVALID', 'Thiếu token thử thách 2FA (Authorization: Bearer)');
+  if (!m?.[1])
+    throw new AppError('MFA_CHALLENGE_INVALID', 'Thiếu token thử thách xác thực hai lớp (Authorization: Bearer)');
   return m[1];
 }

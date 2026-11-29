@@ -40,7 +40,7 @@ export interface LogRow {
 /** timestamptz ⇒ ISO-8601 UTC đủ micro-giây (Date của JS cắt còn mili-giây) */
 const ISO_US = (col: string) => Prisma.raw(`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
 
-const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy SKU');
+const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy mặt hàng');
 const fieldOf = (t: SaleUnitType): 'PER_KG' | 'PER_UNIT' => (WEIGHT_PRICED.has(t) ? 'PER_KG' : 'PER_UNIT');
 
 /** Giá phải là số nguyên đồng 1 … 1 tỷ (âm / 0 / quá trần ⇒ 422 — cổng lát 3). */
@@ -195,7 +195,7 @@ export class PricesService {
     }
     if (q.sku_unit_id) {
       const u = await this.tx.skuUnit.findFirst({ where: { id: q.sku_unit_id, skuId }, select: { id: true } });
-      if (!u) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy đơn vị của SKU');
+      if (!u) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy đơn vị của mặt hàng');
     }
     const f = fieldOf(s.saleUnitType as SaleUnitType);
     const at = q.at ?? null;
@@ -264,7 +264,7 @@ export class PricesService {
   async setMany(items: ({ sku_id: string } & PriceSet)[], reason: string) {
     const seen = new Set<string>();
     for (const i of items) {
-      if (seen.has(i.sku_id)) throw new AppError('INVALID_REQUEST', 'Trùng SKU trong lô', { sku_id: i.sku_id });
+      if (seen.has(i.sku_id)) throw new AppError('INVALID_REQUEST', 'Trùng mặt hàng trong lô', { sku_id: i.sku_id });
       seen.add(i.sku_id);
     }
     const sorted = [...items].sort((a, b) => a.sku_id.localeCompare(b.sku_id));
@@ -274,7 +274,7 @@ export class PricesService {
       SELECT id::text FROM core.skus WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
     if (locked.length !== ids.length) {
       const have = new Set(locked.map((r) => r.id));
-      throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy SKU', { sku_id: ids.find((x) => !have.has(x)) });
+      throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy mặt hàng', { sku_id: ids.find((x) => !have.has(x)) });
     }
     const results = [];
     const pending: LogRow[] = [];
@@ -320,12 +320,12 @@ export class PricesService {
     if (!lk.length) throw notFound();
     const sku = await this.tx.sku.findUniqueOrThrow({ where: { id: skuId } });
     if (sku.version !== b.version)
-      throw new AppError('VERSION_CONFLICT', 'SKU đã được sửa bởi người khác — tải lại', {
+      throw new AppError('VERSION_CONFLICT', 'Mặt hàng đã được sửa bởi người khác — tải lại', {
         reason: 'VERSION',
         sku_id: skuId,
         current_version: sku.version,
       });
-    if (sku.archivedAt) throw rule('SKU đã lưu trữ — không đổi giá', { sku_id: skuId });
+    if (sku.archivedAt) throw rule('Mặt hàng đã lưu trữ — không đổi giá', { sku_id: skuId });
     const t = sku.saleUnitType as SaleUnitType;
     const f = fieldOf(t);
     const logs: LogRow[] = [];
@@ -359,7 +359,9 @@ export class PricesService {
       for (const r of unitReq) {
         const u = units.find((x) => x.id === r.sku_unit_id);
         if (!u)
-          throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy đơn vị của SKU', { sku_unit_id: r.sku_unit_id });
+          throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy đơn vị của mặt hàng', {
+            sku_unit_id: r.sku_unit_id,
+          });
         if (r.price !== null) {
           assertPrice(r.price, 'units.price');
           if (u.archivedAt) throw rule('Đơn vị đã lưu trữ — không đặt giá', { sku_unit_id: u.id });
@@ -370,7 +372,7 @@ export class PricesService {
             (WEIGHT_PRICED.has(t) && u.unit.kind === 'WEIGHT') ||
             (!WEIGHT_PRICED.has(t) && u.factorUnits === 1)
           )
-            throw rule('Đơn vị gốc / quả theo cân dùng giá của SKU — không đặt giá riêng', { sku_unit_id: u.id });
+            throw rule('Đơn vị gốc / quả theo cân dùng giá của mặt hàng — không đặt giá riêng', { sku_unit_id: u.id });
         }
         if (r.price !== u.pricePerUnit) {
           unitUpdates.push({ id: u.id, price: r.price });

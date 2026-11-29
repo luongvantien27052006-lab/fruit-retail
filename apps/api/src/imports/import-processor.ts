@@ -125,13 +125,10 @@ export class ImportProcessor {
       try {
         const buf = await this.storage.read(job.file.finalKey, MAX_FILE);
         const keys = columnsOf(type).map((c) => c.key);
-        const sheet = await readSheet(buf, keys);
+        const sheet = await readSheet(buf, keys, Object.fromEntries(columnsOf(type).map((c) => [c.key, c.label])));
         const missing = columnsOf(type).filter((c) => c.required && sheet.missing.includes(c.key));
         if (missing.length)
-          return await this.fail(
-            jobId,
-            `Thiếu cột bắt buộc: ${missing.map((c) => `${c.label} (${c.key})`).join(', ')}`,
-          );
+          return await this.fail(jobId, `Thiếu cột bắt buộc: ${missing.map((c) => c.label).join(', ')}`);
         rows = sheet.rows;
         total = rows.length;
         lastFileRow = rows.at(-1)?.row;
@@ -435,9 +432,9 @@ export class ImportProcessor {
       const dup = inFile
         ? { field: inFile[0], of: `dòng ${inFileOf}` }
         : dupOther
-          ? { field: dupOther[0], of: `SKU ${dupOther[1]}` }
+          ? { field: dupOther[0], of: `mặt hàng ${dupOther[1]}` }
           : existing
-            ? { field: 'sku_code', of: `SKU ${v.sku_code}` }
+            ? { field: 'sku_code', of: `mặt hàng ${v.sku_code}` }
             : undefined;
       if (!dup) return { row, kind: 'create', key: v.sku_code, v };
       if (mode === 'UPDATE' && !inFile && !dupOther && existing)
@@ -453,7 +450,7 @@ export class ImportProcessor {
                 key: v.sku_code,
                 field: dup.field,
                 duplicate_of: dup.of,
-                message: 'Trùng với dòng / SKU khác — không cập nhật được',
+                message: 'Trùng với dòng / mặt hàng khác — không cập nhật được',
               }
             : { row, status: 'SKIPPED', key: v.sku_code, field: dup.field, duplicate_of: dup.of, message: 'Trùng' },
       };
@@ -477,7 +474,7 @@ export class ImportProcessor {
       const id = existing.get(v.code);
       if (prev === undefined && !id) return { row, kind: 'create', key: v.code, v };
       if (mode === 'UPDATE' && prev === undefined && id) return { row, kind: 'update', key: v.code, id, v };
-      const of = prev !== undefined ? `dòng ${prev}` : `NCC ${v.code}`;
+      const of = prev !== undefined ? `dòng ${prev}` : `nhà cung cấp ${v.code}`;
       return {
         row,
         kind: 'report',
@@ -606,7 +603,7 @@ export class ImportProcessor {
       },
     });
     if (cur.saleUnitType !== v.sale_unit_type)
-      throw new AppError('CATALOG_RULE_VIOLATION', 'Kiểu bán không đổi được — lưu trữ SKU cũ và tạo mã mới', {
+      throw new AppError('CATALOG_RULE_VIOLATION', 'Kiểu bán không đổi được — lưu trữ mặt hàng cũ và tạo mã mới', {
         field: 'sale_unit_type',
       });
     const productId = await this.productOf(await this.categoryOf(v.category, c.cats), v.product, c.prods);

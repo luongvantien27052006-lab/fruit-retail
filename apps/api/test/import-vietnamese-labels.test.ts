@@ -1,0 +1,94 @@
+import ExcelJS from 'exceljs';
+import { describe, expect, it } from 'vitest';
+import { SALE_TYPE_VI } from '../src/catalog/catalog-rules';
+import { CATALOG_COLUMNS, CatalogRow, SupplierRow, templateXlsx } from '../src/imports/import-columns';
+import { readSheet } from '../src/imports/xlsx-safe';
+import { SUPPLIER_TYPE_VI } from '../src/org/suppliers.service';
+
+describe('file Excel: tiêu đề cột chỉ là tên tiếng Việt (file mẫu mới) hoặc kèm khóa (file cũ)', () => {
+  const keys = CATALOG_COLUMNS.map((c) => c.key);
+  const labels = Object.fromEntries(CATALOG_COLUMNS.map((c) => [c.key, c.label]));
+  async function file(headers: string[]) {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Mặt hàng');
+    ws.addRow(headers);
+    ws.addRow(['Trái cây', 'Cam', 'CAM-1', 'Cam sành', 'Bán cân']);
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
+  it('khớp theo tên (bỏ dấu *, khác hoa thường / khoảng trắng) và theo khóa trong ngoặc', async () => {
+    const byName = await readSheet(
+      await file(['Danh mục *', 'sản phẩm', '  Mã mặt hàng  *', 'Tên mặt hàng', 'KIỂU BÁN']),
+      keys,
+      labels,
+    );
+    expect(byName.rows[0]?.values).toMatchObject({
+      category: 'Trái cây',
+      product: 'Cam',
+      sku_code: 'CAM-1',
+      name: 'Cam sành',
+      sale_unit_type: 'Bán cân',
+    });
+    expect(byName.missing).not.toContain('sku_code');
+    const old = await readSheet(
+      await file([
+        'Danh mục (category)',
+        'Sản phẩm (product)',
+        'Mã SKU (sku_code)',
+        'Tên SKU (name)',
+        'x (sale_unit_type)',
+      ]),
+      keys,
+      labels,
+    );
+    expect(old.rows[0]?.values['sku_code']).toBe('CAM-1');
+  });
+});
+
+// Tiến 2026-11-30: không viết tắt / không bắt gõ mã tiếng Anh trên file Excel người dùng điền.
+const base = { category: 'Trái cây', product: 'Cam', sku_code: 'CAM-1', name: 'Cam' };
+
+describe('file Excel: kiểu bán / loại nhà cung cấp nhận tên tiếng Việt', () => {
+  it('tên đầy đủ, phần trước ngoặc, khác hoa thường / khoảng trắng, và mã cũ đều nhận', () => {
+    const cases: [string, string][] = [
+      ['Bán cân (giá/kg)', 'WEIGHT'],
+      ['bán cân', 'WEIGHT'],
+      ['  BÁN   CÂN ', 'WEIGHT'],
+      ['Theo cái/quả, giá cố định', 'PIECE_FIXED'],
+      ['Hộp/gói định lượng', 'PACK_FIXED'],
+      ['Combo', 'BUNDLE'],
+      ['WEIGHT', 'WEIGHT'],
+      ['piece_fixed', 'PIECE_FIXED'],
+    ];
+    for (const [cell, code] of cases) {
+      const r = CatalogRow.safeParse({ ...base, sale_unit_type: cell });
+      expect(r.success, cell).toBe(true);
+      if (r.success) expect(r.data.sale_unit_type).toBe(code);
+    }
+    const s = SupplierRow.safeParse({ code: 'VUON-1', name: 'Vườn', type: 'nhà vườn' });
+    expect(s.success && s.data.type).toBe('FARM');
+    expect(SupplierRow.safeParse({ code: 'DM-1', name: 'Đầu mối', type: 'Đầu mối / bán buôn' }).success).toBe(true);
+  });
+
+  it('tên sai ⇒ lỗi liệt kê các tên tiếng Việt hợp lệ (không mã tiếng Anh)', () => {
+    const r = CatalogRow.safeParse({ ...base, sale_unit_type: 'bán ký' });
+    expect(r.success).toBe(false);
+    const msg = r.success ? '' : (r.error.issues[0]?.message ?? '');
+    expect(msg).toContain('Bán cân (giá/kg)');
+    expect(msg).not.toContain('WEIGHT');
+  });
+
+  it('file mẫu: gợi ý cột và dòng ví dụ dùng tên tiếng Việt; tên cột không viết tắt', async () => {
+    const hint = CATALOG_COLUMNS.find((c) => c.key === 'sale_unit_type')?.hint ?? '';
+    for (const vi of Object.values(SALE_TYPE_VI)) expect(hint).toContain(vi);
+    expect(hint).not.toContain('WEIGHT');
+    expect(Object.values(SUPPLIER_TYPE_VI)).toContain('Nhà vườn');
+    for (const c of CATALOG_COLUMNS) expect(c.label, c.key).not.toMatch(/\b(SKU|PLU|NCC)\b/);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await templateXlsx('CATALOG')) as unknown as ArrayBuffer);
+    const cells: string[] = [];
+    wb.eachSheet((ws) => ws.eachRow((row) => row.eachCell((c) => cells.push(String(c.value ?? '')))));
+    expect(cells.join('\n')).not.toMatch(/\b(WEIGHT|PIECE_FIXED|SKU|PLU|NCC)\b/);
+    expect(cells).toContain(SALE_TYPE_VI.WEIGHT);
+    expect(wb.worksheets[0]?.name).toBe('Mặt hàng');
+  });
+});

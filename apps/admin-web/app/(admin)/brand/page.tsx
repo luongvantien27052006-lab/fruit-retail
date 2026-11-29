@@ -29,7 +29,7 @@ export default function BrandPage() {
     const f = new FormData(e.currentTarget);
     const s = (k: string) => String(f.get(k) ?? '').trim();
     const color = s('primary_color');
-    if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) return a.setErr('Màu chính dạng #RRGGBB');
+    if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) return a.setErr('Mã màu chính viết dạng #2E7D32 (dấu # và 6 ký tự)');
     const url = s('privacy_url');
     if (url && !url.startsWith('https://')) return a.setErr('Đường dẫn chính sách phải bắt đầu bằng https://');
     void a.run(async () => {
@@ -50,8 +50,8 @@ export default function BrandPage() {
 
   function setLogo(field: (typeof LOGOS)[number][0], file: File | undefined) {
     if (!file) return;
-    if (file.size > 1024 * 1024) return a.setErr('Logo tối đa 1 MB');
-    if (!['image/png', 'image/jpeg'].includes(file.type)) return a.setErr('Logo chỉ nhận PNG hoặc JPEG');
+    if (file.size > 1024 * 1024) return a.setErr('Logo tối đa 1 megabyte');
+    if (!['image/png', 'image/jpeg'].includes(file.type)) return a.setErr('Logo chỉ nhận ảnh PNG hoặc JPEG');
     void a.run(async () => {
       const up = await uploadFile('BRAND_LOGO', file);
       setB(await bff<Brand>('/api/admin/brand', 'PUT', { [field]: up.id }));
@@ -80,7 +80,7 @@ export default function BrandPage() {
             <input name="brand_name" defaultValue={b.brand_name} required maxLength={100} />
           </label>
           <label>
-            Hotline
+            Số đường dây nóng
             <input name="hotline" defaultValue={b.hotline ?? ''} maxLength={30} />
           </label>
           <label>
@@ -92,7 +92,7 @@ export default function BrandPage() {
             <input name="receipt_footer" defaultValue={b.receipt_footer ?? ''} maxLength={300} />
           </label>
           <label>
-            Màu chính (#RRGGBB)
+            Màu chính (mã màu, ví dụ #2E7D32)
             <input name="primary_color" defaultValue={b.primary_color ?? ''} maxLength={7} />
           </label>
           <label>

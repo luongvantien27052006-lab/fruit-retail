@@ -191,7 +191,9 @@ class AppController extends ChangeNotifier {
       _idle?.cancel();
       session = null;
       stage = Stage.pin;
-      error = e.clockSkewed ? e.message : 'Phiên đã hết — nhập PIN lại.';
+      error = e.clockSkewed
+          ? e.message
+          : 'Phiên đã hết — nhập lại mã số cá nhân.';
       notifyListeners();
     }
   }

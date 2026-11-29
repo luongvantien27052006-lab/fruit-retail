@@ -14,7 +14,7 @@ import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
 import { ScopeService } from '../common/scope.service';
 import { catalogWrite } from '../catalog/catalog-db';
-import { rule } from '../catalog/catalog-rules';
+import { rule, SALE_TYPE_VI, type SaleUnitType } from '../catalog/catalog-rules';
 import { XLSX_MIME } from '../files/files.service';
 import type { BarcodeRule, BrandSettings } from '../generated/prisma/client';
 import { ImportsService } from '../imports/imports.service';
@@ -338,21 +338,21 @@ export class LabelsService {
     const out = rows.filter((r) => r.price !== null);
     const noPrice = rows.filter((r) => r.price === null).map((r) => r.sku_code);
     const cols = [
-      ['plu', 'PLU'],
+      ['plu', 'Mã cân'],
       ['name', 'Tên'],
       ['name_ascii', 'Tên không dấu'],
       ['price_per_kg', 'Giá/kg (đồng)'],
       ['sale_unit_type', 'Kiểu bán'],
       ['shelf_life_days', 'Hạn dùng (ngày)'],
-      ['tare_g', 'Bì (g)'],
-      ['sku_code', 'Mã SKU'],
+      ['tare_g', 'Bì (gam)'],
+      ['sku_code', 'Mã mặt hàng'],
     ] as const;
     const data = out.map((r) => ({
       plu: r.plu,
       name: r.name,
       name_ascii: ascii(r.name),
       price_per_kg: (r.price as bigint).toString(),
-      sale_unit_type: r.sale_unit_type,
+      sale_unit_type: SALE_TYPE_VI[r.sale_unit_type as SaleUnitType] ?? r.sale_unit_type,
       shelf_life_days: r.shelf_life_days,
       tare_g: r.tare_g,
       sku_code: r.sku_code,
@@ -367,7 +367,7 @@ export class LabelsService {
       buf = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(lines.join('\r\n') + '\r\n', 'utf8')]);
     } else {
       const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet('PLU');
+      const ws = wb.addWorksheet('Mã cân');
       ws.columns = cols.map(([k, h]) => ({ header: h, key: k, width: 18 }));
       ws.getRow(1).font = { bold: true };
       ws.getColumn('plu').numFmt = '@';
@@ -476,7 +476,7 @@ export class LabelsService {
         storePrices: q.store_id ? { where: { storeId: q.store_id } } : false,
       },
     });
-    if (skus.length > MAX_LABELS) throw new AppError('INVALID_REQUEST', `Tối đa ${MAX_LABELS} SKU mỗi lần in`);
+    if (skus.length > MAX_LABELS) throw new AppError('INVALID_REQUEST', `Tối đa ${MAX_LABELS} mặt hàng mỗi lần in`);
     const brand = await this.tx.brandSettings.findUniqueOrThrow({ where: { id: 1 }, select: { brandName: true } });
     const perKg = new Set(['WEIGHT', 'PIECE_BY_WEIGHT', 'PACK_VARIABLE']);
     const cells = skus.flatMap((s) => {
@@ -499,12 +499,12 @@ export class LabelsService {
         const code =
           barcode && isValidEan13(barcode)
             ? ean13Svg(barcode, { moduleWidth: 1.2, height: 22 })
-            : `<div class="code">${html(barcode ?? (s.scalePlu ? `PLU ${s.scalePlu}` : s.skuCode))}</div>`;
+            : `<div class="code">${html(barcode ?? (s.scalePlu ? `Mã cân ${s.scalePlu}` : s.skuCode))}</div>`;
         return (
           `<div class="label"><div class="brand">${html(brand.brandName)}</div>` +
           `<div class="name">${html(s.name)}</div>` +
           `<div class="price">${price !== null ? `${html(formatVnd(price))}<span class="per">${html(per)}</span>` : '<span class="per">Chưa có giá</span>'}</div>` +
-          `${code}<div class="sku">${html(s.skuCode)}${s.scalePlu ? ` · PLU ${html(s.scalePlu)}` : ''}</div></div>`
+          `${code}<div class="sku">${html(s.skuCode)}${s.scalePlu ? ` · Mã cân ${html(s.scalePlu)}` : ''}</div></div>`
         );
       });
     });

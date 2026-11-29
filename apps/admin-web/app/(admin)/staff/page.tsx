@@ -154,7 +154,7 @@ export default function StaffPage() {
           <input name="full_name" required maxLength={100} />
         </label>
         <label>
-          PIN 6 số (nhân viên đổi sau)
+          Mã số cá nhân 6 chữ số (nhân viên đổi sau)
           <input
             name="pin"
             type="password"

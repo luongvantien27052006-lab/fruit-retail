@@ -60,7 +60,7 @@ const isDeadlock = (e: unknown) => {
 /** X-Device-Id của thiết bị POS: UUID (chữ thường) do thiết bị tự sinh lúc đăng ký = `pos_devices.id`. */
 export function posDeviceIdFrom(raw: string | undefined): string {
   const id = raw?.toLowerCase();
-  if (!id || !DEVICE_UUID_RE.test(id)) throw new AppError('INVALID_REQUEST', 'Thiếu X-Device-Id (UUID thiết bị POS)');
+  if (!id || !DEVICE_UUID_RE.test(id)) throw new AppError('INVALID_REQUEST', 'Thiếu X-Device-Id (UUID máy bán hàng)');
   return id;
 }
 

@@ -102,7 +102,7 @@ export const deviceSource = (deviceId: string) => `dev:${deviceId.toLowerCase()}
 export const clientSource = (clientDevice: string) => `cli:${h22(clientDevice)}`;
 
 export const challengeInvalid = () =>
-  new AppError('MFA_CHALLENGE_INVALID', 'Phiên xác minh 2FA không hợp lệ hoặc đã hết hạn — đăng nhập lại');
+  new AppError('MFA_CHALLENGE_INVALID', 'Phiên xác thực hai lớp không hợp lệ hoặc đã hết hạn — đăng nhập lại');
 export const otpInvalid = () => new AppError('OTP_INVALID', 'Mã xác minh không đúng');
 
 export interface AttemptGuard {

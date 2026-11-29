@@ -18,14 +18,14 @@ import { useAction } from '../../../../../lib/client/use-action';
 import { useStores } from '../../../../../lib/client/use-stores';
 
 const INT_FIELDS = [
-  ['std_weight_g', 'Trọng lượng chuẩn (g)'],
-  ['weight_min_g', 'Cân tối thiểu (g)'],
-  ['weight_max_g', 'Cân tối đa (g)'],
-  ['tare_g', 'Bì (g)'],
+  ['std_weight_g', 'Trọng lượng chuẩn (gam)'],
+  ['weight_min_g', 'Cân tối thiểu (gam)'],
+  ['weight_max_g', 'Cân tối đa (gam)'],
+  ['tare_g', 'Bì (gam)'],
   ['shelf_life_days', 'Hạn dùng (ngày)'],
   ['alert_days_before_expiry', 'Cảnh báo trước hạn (ngày)'],
   ['stop_app_days_before_expiry', 'Ngừng bán app trước hạn (ngày)'],
-  ['shrink_norm_bps_week', 'Định mức hao hụt (‱/tuần)'],
+  ['shrink_norm_bps_week', 'Định mức hao hụt (phần vạn mỗi tuần)'],
 ] as const;
 const FLAGS = [
   ['has_ripeness', 'Theo dõi độ chín'],
@@ -78,7 +78,7 @@ export default function SkuPage() {
 
   const storeName = useMemo(() => new Map(stores.map((s) => [s.id, `${s.code} — ${s.name}`])), [stores]);
 
-  if (!valid) return <p className="error">Mã SKU không hợp lệ</p>;
+  if (!valid) return <p className="error">Mã mặt hàng không hợp lệ</p>;
   if (!sku)
     return (
       <div className="card">
@@ -120,7 +120,7 @@ export default function SkuPage() {
 
   function toggleArchive() {
     if (!sku) return;
-    if (!sku.archived_at && !window.confirm(`Lưu trữ SKU ${sku.sku_code}? SKU sẽ ngừng bán.`)) return;
+    if (!sku.archived_at && !window.confirm(`Lưu trữ mặt hàng ${sku.sku_code}? Mặt hàng sẽ ngừng bán.`)) return;
     void a.run(async () => {
       await fresh(() =>
         bff(`/api/admin/skus/${sku.id}`, 'PATCH', { version: sku.version, archived: !sku.archived_at }),
@@ -192,7 +192,7 @@ export default function SkuPage() {
     if (reason.length < 3) return a.setErr('Nhập lý do đổi giá (ít nhất 3 ký tự)');
     const body: Record<string, unknown> = { reason, version: prices.version };
     const g = parseMoney(String(f.get('global') ?? ''));
-    if (g === undefined) return a.setErr('Giá chung: chỉ nhập số (vd 52000 hoặc 52.000)');
+    if (g === undefined) return a.setErr('Giá chung: chỉ nhập số (ví dụ 52000 hoặc 52.000)');
     if (g !== prices.global) {
       if (g === null) return a.setErr('Không xóa được giá chung — nhập giá mới');
       body['global'] = g;
@@ -247,13 +247,13 @@ export default function SkuPage() {
         <form onSubmit={saveAttrs} key={attrsRev}>
           <div className="grid">
             <label>
-              Tên SKU
+              Tên mặt hàng
               <input name="name" defaultValue={sku.name} required maxLength={200} />
             </label>
             {weighted && (
               <>
                 <label>
-                  PLU cân (5 số)
+                  Mã cân (5 chữ số)
                   <input
                     name="scale_plu"
                     defaultValue={sku.scale_plu ?? ''}
@@ -294,7 +294,7 @@ export default function SkuPage() {
               Lưu thuộc tính
             </button>
             <button type="button" className="danger" disabled={a.busy} onClick={toggleArchive}>
-              {sku.archived_at ? 'Khôi phục SKU' : 'Lưu trữ SKU'}
+              {sku.archived_at ? 'Khôi phục mặt hàng' : 'Lưu trữ mặt hàng'}
             </button>
           </div>
         </form>
@@ -405,12 +405,12 @@ export default function SkuPage() {
                 </select>
               </label>
               <label>
-                Tên hiển thị (vd Hộp 500 g)
+                Tên hiển thị (ví dụ Hộp 500 gam)
                 <input name="name" required maxLength={100} />
               </label>
               {sku.stock_base === 'GRAM' && (
                 <label>
-                  Quy đổi (g)
+                  Quy đổi (gam)
                   <input name="factor_g" inputMode="numeric" />
                 </label>
               )}
@@ -477,7 +477,7 @@ export default function SkuPage() {
             )}
             {prices.units.some((u) => u.for_sale && !u.archived_at) && (
               <>
-                <h2>Giá riêng của đơn vị bán (để trống = giá SKU × quy đổi)</h2>
+                <h2>Giá riêng của đơn vị bán (để trống = giá mặt hàng × quy đổi)</h2>
                 <div className="grid">
                   {prices.units
                     .filter((u) => u.for_sale && !u.archived_at)

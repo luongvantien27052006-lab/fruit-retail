@@ -127,15 +127,15 @@ describe('trang quản lý — danh mục, nhập Excel, tem (CP04 lát 7)', () 
     await page.click('button:has-text("Thêm sản phẩm")');
     await page.locator(`td:has-text("Cam ${tag}")`).waitFor();
 
-    await page.click('.tabs button:has-text("SKU")');
-    const f = page.locator('form:has(button:has-text("Tạo SKU"))');
+    await page.click('.tabs button:has-text("Mặt hàng")');
+    const f = page.locator('form:has(button:has-text("Tạo mặt hàng"))');
     await f.locator('select[name=product_id]').selectOption({ label: `Cam ${tag}` });
     await f.locator('input[name=sku_code]').fill(`${tag}-CAM`);
     await f.locator('input[name=name]').fill(`Cam sành ${tag}`);
     await f.locator('input[name=scale_plu]').fill(String(10000 + Math.floor(Math.random() * 80000)));
     await f.locator('input[name=sold_by_scale]').check();
     await f.locator('button[type=submit]').click();
-    await page.locator('.notice:has-text("Đã tạo SKU")').waitFor();
+    await page.locator('.notice:has-text("Đã tạo mặt hàng")').waitFor();
     await page.locator(`a:has-text("${tag}-CAM")`).click();
     await page.waitForURL(/\/catalog\/skus\//);
     skuId = page.url().split('/').pop() ?? '';

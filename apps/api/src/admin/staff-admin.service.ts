@@ -37,9 +37,13 @@ export function isWeakPin(pin: string): boolean {
 }
 
 const weakPin = () =>
-  new AppError('INVALID_REQUEST', 'PIN quá dễ đoán (lặp, dãy liên tiếp hoặc phổ biến) — chọn PIN khác', {
-    field: 'pin',
-  });
+  new AppError(
+    'INVALID_REQUEST',
+    'Mã số cá nhân quá dễ đoán (lặp, dãy liên tiếp hoặc phổ biến) — chọn mã số cá nhân khác',
+    {
+      field: 'pin',
+    },
+  );
 const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy nhân viên');
 
 /**
@@ -208,7 +212,10 @@ export class StaffAdminService {
         const p = this.principal();
         const has2fa = p.userType === 'MASTER' || p.userType === 'VIEWER';
         if (has2fa && !(p.stepUpUntil && p.stepUpUntil.getTime() > Date.now()))
-          throw new AppError('STEP_UP_REQUIRED', 'Đặt lại PIN nhân viên cần xác thực lại 2FA');
+          throw new AppError(
+            'STEP_UP_REQUIRED',
+            'Đặt lại mã số cá nhân của nhân viên cần nhập lại mã xác thực hai lớp',
+          );
       }
       if (b.status !== undefined && b.status !== before.user.status) {
         if (before.user.status === 'LOCKED')
@@ -219,7 +226,7 @@ export class StaffAdminService {
         const p = this.principal();
         const has2fa = p.userType === 'MASTER' || p.userType === 'VIEWER';
         if (has2fa && !(p.stepUpUntil && p.stepUpUntil.getTime() > Date.now()))
-          throw new AppError('STEP_UP_REQUIRED', 'Đổi trạng thái nhân viên cần xác thực lại 2FA');
+          throw new AppError('STEP_UP_REQUIRED', 'Đổi trạng thái nhân viên cần nhập lại mã xác thực hai lớp');
       }
       const staffData = {
         ...(b.full_name !== undefined ? { fullName: b.full_name } : {}),

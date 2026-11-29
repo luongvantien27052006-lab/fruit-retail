@@ -78,7 +78,14 @@ it(
         stdio: 'ignore',
       },
     );
-    process.on('exit', () => web.kill());
+    // tắt demo (Ctrl+C / dừng tiến trình) ⇒ tắt cả web con, không để giữ cổng
+    const stopWeb = () => web.kill();
+    process.on('exit', stopWeb);
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+      process.once(sig, () => {
+        stopWeb();
+        process.exit(0);
+      });
     await waitHttp(`${origin}/login`, 60_000);
 
     const out = resolve(process.cwd(), '../../data-private');

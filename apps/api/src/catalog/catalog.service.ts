@@ -79,7 +79,7 @@ export class CatalogService {
   async createUnit(b: UnitCreate) {
     const fixed = b.fixed_g ?? null;
     if ((b.kind === 'WEIGHT') !== (fixed !== null))
-      throw rule('Đơn vị khối lượng phải có fixed_g (số gram); đơn vị đếm thì không', { field: 'fixed_g' });
+      throw rule('Đơn vị khối lượng phải ghi khối lượng cố định (số gam); đơn vị đếm thì không', { field: 'fixed_g' });
     const u = await catalogWrite(() =>
       this.tx.unit.create({ data: { code: b.code, name: b.name, kind: b.kind, fixedG: fixed } }),
     );
@@ -98,7 +98,7 @@ export class CatalogService {
     if (!locked.length) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy đơn vị tính');
     const before = await this.tx.unit.findUniqueOrThrow({ where: { code } });
     if (b.archived && BASE_UNIT_CODES.has(code))
-      throw rule(`Đơn vị ${code} là đơn vị gốc mặc định của SKU — không lưu trữ`, { field: 'archived' });
+      throw rule(`Đơn vị ${code} là đơn vị gốc mặc định của mặt hàng — không lưu trữ`, { field: 'archived' });
     const u = await catalogWrite(() =>
       this.tx.unit.update({
         where: { code },
@@ -266,7 +266,8 @@ export class CatalogService {
     if (b.archived === true && before.archivedAt === null) {
       const [n] = await this.tx.$queryRaw<{ skus: number }[]>`
         SELECT count(*)::int AS skus FROM core.skus WHERE product_id = ${id}::uuid AND archived_at IS NULL`;
-      if (n && n.skus > 0) throw rule('Sản phẩm còn SKU đang dùng — lưu trữ SKU trước', { active_skus: n.skus });
+      if (n && n.skus > 0)
+        throw rule('Sản phẩm còn mặt hàng đang dùng — lưu trữ mặt hàng trước', { active_skus: n.skus });
     }
     const p = await catalogWrite(() =>
       this.tx.product.update({

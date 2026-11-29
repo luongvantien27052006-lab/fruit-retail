@@ -12,6 +12,14 @@ import type { Supplier } from '../generated/prisma/client';
 
 export const SUPPLIER_TYPES = ['FARM', 'COOPERATIVE', 'WHOLESALER', 'IMPORTER', 'OTHER'] as const;
 export type SupplierType = (typeof SUPPLIER_TYPES)[number];
+/** Tên tiếng Việt của loại nhà cung cấp (khớp màn quản lý) — file Excel / thông báo không hiện mã tiếng Anh */
+export const SUPPLIER_TYPE_VI: Record<SupplierType, string> = {
+  FARM: 'Nhà vườn',
+  COOPERATIVE: 'Hợp tác xã',
+  WHOLESALER: 'Đầu mối / bán buôn',
+  IMPORTER: 'Nhập khẩu',
+  OTHER: 'Khác',
+};
 
 export interface BankAccountInput {
   account_number: string;
@@ -291,8 +299,8 @@ export class SuppliersService {
     // ERD §6.2: skus (FOR SHARE) trước, rồi nhà cung cấp (FOR SHARE) — chặn lưu trữ song song
     const sku = await this.tx.$queryRaw<{ archived: boolean }[]>`
       SELECT archived_at IS NOT NULL AS archived FROM core.skus WHERE id = ${skuId}::uuid FOR SHARE`;
-    if (!sku.length) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy SKU');
-    if (sku[0]?.archived) throw rule('SKU đã lưu trữ', { field: 'sku_id' });
+    if (!sku.length) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy mặt hàng');
+    if (sku[0]?.archived) throw rule('Mặt hàng đã lưu trữ', { field: 'sku_id' });
     const sup = await this.tx.$queryRaw<{ archived: boolean }[]>`
       SELECT archived_at IS NOT NULL AS archived FROM core.suppliers WHERE id = ${id}::uuid FOR SHARE`;
     if (!sup.length) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy nhà cung cấp');
@@ -324,7 +332,7 @@ export class SuppliersService {
     const [before] = await this.tx.$queryRaw<{ supplier_sku_code: string | null }[]>`
       DELETE FROM core.supplier_skus WHERE supplier_id = ${id}::uuid AND sku_id = ${skuId}::uuid
       RETURNING supplier_sku_code`;
-    if (!before) throw new AppError('RESOURCE_NOT_FOUND', 'SKU không có trong danh sách của nhà cung cấp');
+    if (!before) throw new AppError('RESOURCE_NOT_FOUND', 'Mặt hàng không có trong danh sách của nhà cung cấp');
     await this.ao.recordAudit({
       action: 'supplier_sku.remove',
       resourceType: 'supplier_sku',

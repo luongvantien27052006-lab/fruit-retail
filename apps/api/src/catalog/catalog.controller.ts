@@ -21,7 +21,7 @@ const SKU_CODE = z
   .string()
   .trim()
   .transform((v) => v.toUpperCase())
-  .pipe(z.string().regex(/^[A-Z0-9][A-Z0-9_.-]{0,31}$/, 'mã SKU: chữ HOA/số/_.- (tối đa 32)'));
+  .pipe(z.string().regex(/^[A-Z0-9][A-Z0-9_.-]{0,31}$/, 'mã mặt hàng: chữ HOA/số/_.- (tối đa 32)'));
 const BARCODE = z
   .string()
   .trim()
@@ -34,8 +34,8 @@ const BARCODE = z
   );
 const PLU = z
   .string()
-  .regex(/^[0-9]{5}$/, 'PLU 5 chữ số')
-  .refine((v) => v !== '00000', 'PLU khác 00000');
+  .regex(/^[0-9]{5}$/, 'Mã cân 5 chữ số')
+  .refine((v) => v !== '00000', 'Mã cân khác 00000');
 
 // ───────── đơn vị tính ─────────
 

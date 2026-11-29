@@ -17,6 +17,17 @@ export const SALE_UNIT_TYPES = [
 ] as const;
 export type SaleUnitType = (typeof SALE_UNIT_TYPES)[number];
 
+/** Tên tiếng Việt của kiểu bán — dùng trong thông báo lỗi và file Excel (không hiện mã tiếng Anh cho người dùng) */
+export const SALE_TYPE_VI: Record<SaleUnitType, string> = {
+  WEIGHT: 'Bán cân (giá/kg)',
+  PIECE_BY_WEIGHT: 'Theo quả, tính tiền theo cân',
+  PIECE_FIXED: 'Theo cái/quả, giá cố định',
+  PACK_FIXED: 'Hộp/gói định lượng',
+  PACK_VARIABLE: 'Gói cân sẵn (giá/kg)',
+  BUNDLE: 'Combo',
+  SERVICE: 'Dịch vụ',
+};
+
 /** Tính tiền theo kg (giá/kg, PLU cân) */
 export const WEIGHT_PRICED: ReadonlySet<SaleUnitType> = new Set(['WEIGHT', 'PIECE_BY_WEIGHT', 'PACK_VARIABLE']);
 /** Tồn theo gram, KHÔNG có đơn vị đếm (quả theo cân tồn gram + số quả nên được cả hai) */
@@ -65,11 +76,11 @@ export interface SkuShape {
 export function assertSkuShape(s: SkuShape): void {
   const t = s.saleUnitType;
   if (s.scalePlu !== null && !WEIGHT_PRICED.has(t))
-    throw rule(`Kiểu bán ${t} không cân ⇒ không có PLU`, { field: 'scale_plu', sale_unit_type: t });
+    throw rule(`Kiểu bán "${SALE_TYPE_VI[t]}" không cân ⇒ không có mã cân`, { field: 'scale_plu', sale_unit_type: t });
   if (s.soldByScale && s.scalePlu === null)
-    throw rule('Bán qua cân cần mã PLU', { field: 'sold_by_scale', sale_unit_type: t });
+    throw rule('Bán qua cân cần mã cân', { field: 'sold_by_scale', sale_unit_type: t });
   if (NO_WEIGHT.has(t) && [s.stdWeightG, s.weightMinG, s.weightMaxG, s.tareG].some((v) => v !== null))
-    throw rule(`Kiểu bán ${t} không có trọng lượng / bì`, { field: 'std_weight_g', sale_unit_type: t });
+    throw rule(`Kiểu bán "${SALE_TYPE_VI[t]}" không có trọng lượng / bì`, { field: 'std_weight_g', sale_unit_type: t });
   if (t === 'PACK_FIXED' && s.stdWeightG === null)
     throw rule('Hộp cố định phải ghi định lượng hộp (std_weight_g)', { field: 'std_weight_g', sale_unit_type: t });
   if (
@@ -125,13 +136,14 @@ export function assertSkuUnitShape(t: SaleUnitType, unit: UnitRow, u: UnitConver
   if (unit.kind === 'WEIGHT' && u.factorG !== unit.fixedG)
     throw rule(`Đơn vị ${unit.code} phải quy đổi đúng ${unit.fixedG ?? '?'} g`, d);
   if (GRAM_ONLY.has(t) && u.factorUnits !== null)
-    throw rule(`SKU ${t} tồn theo gram — đơn vị phải quy đổi ra gram hoặc là danh nghĩa`, d);
+    throw rule(`Mặt hàng kiểu "${SALE_TYPE_VI[t]}" tồn theo gam — đơn vị phải quy đổi ra gam hoặc là danh nghĩa`, d);
   if (COUNTED.has(t) && u.factorG !== null)
-    throw rule(`SKU ${t} tồn theo đơn vị đếm — đơn vị phải quy đổi ra số đơn vị`, d);
+    throw rule(`Mặt hàng kiểu "${SALE_TYPE_VI[t]}" tồn theo đơn vị đếm — đơn vị phải quy đổi ra số đơn vị`, d);
   if (u.isVariable && !WEIGHT_PRICED.has(t))
-    throw rule('Đơn vị danh nghĩa (cân thực khi nhận) chỉ dùng cho hàng tồn theo gram', d);
+    throw rule('Đơn vị danh nghĩa (cân thực khi nhận) chỉ dùng cho hàng tồn theo gam', d);
   if (u.isVariable && u.forSale) throw rule('Đơn vị danh nghĩa chỉ để mua — bán phải quy đổi cứng được', d);
-  if ((t === 'SERVICE' || t === 'BUNDLE') && u.forPurchase) throw rule(`SKU ${t} không mua/nhập từ NCC`, d);
+  if ((t === 'SERVICE' || t === 'BUNDLE') && u.forPurchase)
+    throw rule(`Mặt hàng kiểu "${SALE_TYPE_VI[t]}" không mua / nhập từ nhà cung cấp`, d);
 }
 
 /** Đơn vị gốc tạo kèm SKU: hàng cân ⇒ kg (1000 g); hàng đếm ⇒ 1 đơn vị (mặc định theo kiểu bán, cho đổi mã). */

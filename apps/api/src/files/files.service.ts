@@ -127,7 +127,7 @@ export class FilesService {
     if (!rule.mimes.includes(b.mime as Mime))
       throw new AppError('INVALID_REQUEST', `Loại ${b.kind} chỉ nhận ${rule.mimes.join(', ')}`, { field: 'mime' });
     if (b.bytes > rule.maxBytes)
-      throw new AppError('INVALID_REQUEST', `File tối đa ${rule.maxBytes / MB} MB`, { field: 'bytes' });
+      throw new AppError('INVALID_REQUEST', `File tối đa ${rule.maxBytes / MB} megabyte`, { field: 'bytes' });
     if (rule.cameraOnly && b.capture_source !== 'CAMERA')
       throw new AppError('INVALID_REQUEST', 'Ảnh này phải chụp trực tiếp bằng camera của ứng dụng', {
         field: 'capture_source',

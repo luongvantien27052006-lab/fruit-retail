@@ -42,7 +42,7 @@ const CreateStaff = z
   .object({
     staff_code: z.string().regex(STAFF_CODE_RE, 'mã nhân viên'),
     full_name: z.string().trim().min(1).max(100),
-    pin: z.string().regex(/^\d{6}$/, 'PIN 6 chữ số'),
+    pin: z.string().regex(/^\d{6}$/, 'Mã số cá nhân 6 chữ số'),
     hired_at: date.nullable().optional(),
     role: RoleSpec,
   })
@@ -55,7 +55,7 @@ const UpdateStaff = z
     status: z.enum(['ACTIVE', 'DISABLED']).optional(),
     pin: z
       .string()
-      .regex(/^\d{6}$/, 'PIN 6 chữ số')
+      .regex(/^\d{6}$/, 'Mã số cá nhân 6 chữ số')
       .optional(),
   })
   .strict()

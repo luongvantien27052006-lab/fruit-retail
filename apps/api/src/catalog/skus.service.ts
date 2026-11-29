@@ -81,9 +81,9 @@ export interface SkuListQuery {
   after?: string;
 }
 
-const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy SKU');
+const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy mặt hàng');
 const conflict = (field: string) =>
-  new AppError('VERSION_CONFLICT', `Trùng ${field} với bản ghi khác (gồm cả đơn vị của SKU đã lưu trữ)`, {
+  new AppError('VERSION_CONFLICT', `Trùng ${field} với bản ghi khác (gồm cả đơn vị của mặt hàng đã lưu trữ)`, {
     reason: 'UNIQUE',
     field,
   });
@@ -214,7 +214,7 @@ export class SkusService {
       SELECT archived_at IS NOT NULL AS archived FROM core.products WHERE id = ${id}::uuid FOR SHARE`;
     if (!r.length) throw rule('Sản phẩm không tồn tại', { field: 'product_id' });
     if (requireActive && r[0]?.archived)
-      throw rule('Sản phẩm đã lưu trữ — không gắn thêm SKU', { field: 'product_id' });
+      throw rule('Sản phẩm đã lưu trữ — không gắn thêm mặt hàng', { field: 'product_id' });
   }
 
   private async lockSku(id: string): Promise<Sku> {
@@ -322,7 +322,7 @@ export class SkusService {
   async update(id: string, b: SkuUpdate) {
     const before = await this.lockSku(id);
     if (before.version !== b.version)
-      throw new AppError('VERSION_CONFLICT', 'SKU đã được sửa bởi người khác — tải lại', {
+      throw new AppError('VERSION_CONFLICT', 'Mặt hàng đã được sửa bởi người khác — tải lại', {
         reason: 'VERSION',
         current_version: before.version,
       });
@@ -362,7 +362,7 @@ export class SkusService {
   /** SKU đang dùng phải còn ít nhất một đơn vị bán đang dùng (POS/app luôn có đơn vị để ghi dòng bán). */
   private assertSellable(units: SkuUnit[]): void {
     if (!units.some((u) => u.archivedAt === null && u.forSale))
-      throw rule('SKU đang dùng phải còn ít nhất một đơn vị bán', { field: 'for_sale' });
+      throw rule('Mặt hàng đang dùng phải còn ít nhất một đơn vị bán', { field: 'for_sale' });
   }
 
   async createUnit(skuId: string, b: SkuUnitCreate) {
@@ -384,7 +384,7 @@ export class SkusService {
     const sku = await this.lockSku(skuId);
     const r = await this.tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM core.sku_units WHERE id = ${unitId}::uuid AND sku_id = ${skuId}::uuid FOR NO KEY UPDATE`;
-    if (!r.length) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy đơn vị của SKU');
+    if (!r.length) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy đơn vị của mặt hàng');
     const before = await this.tx.skuUnit.findUniqueOrThrow({ where: { id: unitId } });
     const willBeActive = b.archived === undefined ? before.archivedAt === null : !b.archived;
     const forSale = b.for_sale ?? before.forSale;

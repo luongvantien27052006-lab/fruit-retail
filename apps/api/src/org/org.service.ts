@@ -151,7 +151,7 @@ export class OrgService {
       const [n] = await this.tx.$queryRaw<{ devices: number }[]>`
         SELECT count(*)::int AS devices FROM core.pos_devices WHERE store_id = ${id}::uuid AND status = 'ACTIVE'`;
       if (n && n.devices > 0)
-        throw rule('Cửa hàng còn máy POS đang hoạt động — thu hồi máy trước', { active_pos_devices: n.devices });
+        throw rule('Cửa hàng còn máy bán hàng đang hoạt động — thu hồi máy trước', { active_pos_devices: n.devices });
     }
     if (status === 'INACTIVE' && !archived && (b.pos_status === 'OPEN' || b.app_status === 'ONLINE'))
       throw rule('Cửa hàng ngừng hoạt động — không mở bán / nhận đơn', { field: 'status' });
@@ -342,7 +342,9 @@ export class OrgService {
       const [n] = await this.tx.$queryRaw<{ defaults: number }[]>`
         SELECT count(*)::int AS defaults FROM core.sku_default_locations WHERE location_id = ${id}::uuid`;
       if (n && n.defaults > 0)
-        throw rule('Vị trí đang là vị trí mặc định của SKU — đổi vị trí mặc định trước', { sku_defaults: n.defaults });
+        throw rule('Vị trí đang là vị trí mặc định của mặt hàng — đổi vị trí mặc định trước', {
+          sku_defaults: n.defaults,
+        });
     }
     const l = await catalogWrite(() =>
       this.tx.location.update({
@@ -400,7 +402,9 @@ export class OrgService {
       const [n] = await this.tx.$queryRaw<{ devices: number }[]>`
         SELECT count(*)::int AS devices FROM core.pos_devices WHERE register_id = ${id}::uuid AND status = 'ACTIVE'`;
       if (n && n.devices > 0)
-        throw rule('Quầy còn máy POS đang hoạt động — thu hồi / chuyển máy trước', { active_pos_devices: n.devices });
+        throw rule('Quầy còn máy bán hàng đang hoạt động — thu hồi / chuyển máy trước', {
+          active_pos_devices: n.devices,
+        });
     }
     const r = await catalogWrite(() =>
       this.tx.register.update({
@@ -447,8 +451,8 @@ export class OrgService {
     // ERD §6.2: skus → stores → locations (trigger sku_default_locations_guard khóa FOR SHARE) → sku_default_locations
     const sku = await this.tx.$queryRaw<{ archived: boolean }[]>`
       SELECT archived_at IS NOT NULL AS archived FROM core.skus WHERE id = ${skuId}::uuid FOR SHARE`;
-    if (!sku.length) throw notFound('SKU');
-    if (locationId && sku[0]?.archived) throw rule('SKU đã lưu trữ', { field: 'sku_id' });
+    if (!sku.length) throw notFound('mặt hàng');
+    if (locationId && sku[0]?.archived) throw rule('Mặt hàng đã lưu trữ', { field: 'sku_id' });
     await this.shareOwner({ storeId, warehouseId: null });
     // locations (FOR SHARE) TRƯỚC sku_default_locations (ERD §6.2 — review TS N5); kiểm trước để báo lỗi rõ (trigger + FK
     // vẫn là lớp chặn cuối)

@@ -162,11 +162,11 @@ export default function AccountsPage() {
                 const r = reason();
                 if (!r) return;
                 await bff(`/api/admin/users/${id}/2fa/reset`, 'POST', { reason: r });
-                setMsg('Đã reset 2FA — người dùng phải đăng ký lại ở lần đăng nhập tới');
+                setMsg('Đã đặt lại xác thực hai lớp — người dùng phải đăng ký lại ở lần đăng nhập tới');
               })
             }
           >
-            Reset 2FA
+            Đặt lại xác thực hai lớp
           </button>
           <button
             type="button"

@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   console.log(`Đã tạo Master ${r.email} (id ${r.userId}).`);
   console.log(`Mật khẩu tạm (chỉ hiện một lần, lưu vào trình quản lý mật khẩu): ${r.password}`);
   console.log(
-    'Lần đăng nhập đầu (trong 72 giờ): đổi mật khẩu, rồi đăng ký 2FA (Authenticator) và cất 10 mã khôi phục.',
+    'Lần đăng nhập đầu (trong 72 giờ): đổi mật khẩu, rồi đăng ký xác thực hai lớp (ứng dụng Authenticator) và cất 10 mã khôi phục.',
   );
 }
 

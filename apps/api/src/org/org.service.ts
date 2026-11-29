@@ -166,7 +166,9 @@ export class OrgService {
     const hasHours =
       hours !== null && Object.values(hours as Record<string, unknown[]>).some((d) => Array.isArray(d) && d.length > 0);
     if (app === 'ONLINE' && (lat === null || !hasHours || !cap))
-      throw rule('Nhận đơn app cần tọa độ, giờ mở cửa và năng lực đơn/giờ > 0', { field: 'app_status' });
+      throw rule('Nhận đơn qua ứng dụng cần tọa độ, giờ mở cửa và năng lực đơn mỗi giờ lớn hơn 0', {
+        field: 'app_status',
+      });
 
     const s = await catalogWrite(() =>
       this.tx.store.update({

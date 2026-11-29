@@ -90,7 +90,11 @@ const toInt = (v: unknown): number | undefined | typeof Number.NaN => {
   return /^-?\d{1,15}$/.test(d) ? Number(d) : Number.NaN;
 };
 /** so tên không phân biệt hoa thường, khoảng trắng, dấu câu (giữ dấu tiếng Việt) */
-const loose = (s: string) => s.toLowerCase().replace(/[\s()/.,·–-]+/g, '');
+const loose = (s: string) =>
+  s
+    .normalize('NFC') // chữ có dấu dạng tổ hợp (NFD) vẫn khớp
+    .toLowerCase()
+    .replace(/[\s()/.,·–-]+/g, '');
 /**
  * Ô chọn giá trị (kiểu bán, loại nhà cung cấp): nhận TÊN TIẾNG VIỆT (đầy đủ hoặc phần trước ngoặc — "Bán cân") hoặc mã
  * cũ (`WEIGHT`). Không viết tắt trên file người dùng điền (Tiến 2026-11-30).

@@ -320,10 +320,16 @@ export async function readSheet(
   const norm = (s: string) =>
     s
       .replace(/\*\s*$/, '')
+      .normalize('NFC') // chữ có dấu gõ dạng tổ hợp (NFD — macOS, một số bộ gõ) vẫn khớp
       .trim()
       .replace(/\s+/g, ' ')
       .toLowerCase();
-  const byLabel = new Map(Object.entries(labels).map(([k, l]) => [norm(l), k]));
+  const byLabel = new Map<string, string>();
+  for (const [k, l] of Object.entries(labels)) {
+    byLabel.set(norm(l), k);
+    // tên cũ "(g)" của file mẫu bản 2026-11-30 sáng (trước khi đổi sang "(gam)")
+    if (/\(gam\)$/.test(l)) byLabel.set(norm(l.replace(/\(gam\)$/, '(g)')), k);
+  }
   await inspectXlsx(buf);
   const wb = new ExcelJS.Workbook();
   try {
@@ -361,7 +367,8 @@ export async function readSheet(
     const byKey = m?.[1] !== undefined && keys.includes(m[1]) ? m[1] : undefined;
     const k = byLabel.get(norm(t)) ?? byKey;
     if (!k || !keys.includes(k)) return;
-    if (seen.has(k)) throw new XlsxRejected('DUPLICATE_COLUMN', `Cột ${k} xuất hiện hai lần`);
+    if (seen.has(k))
+      throw new XlsxRejected('DUPLICATE_COLUMN', `Cột "${labels[k] ?? k}" xuất hiện hai lần — xóa bớt một cột`);
     seen.add(k);
     colKey.set(col, k);
   });

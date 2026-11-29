@@ -12,6 +12,7 @@ import ExcelJS from 'exceljs';
 import { v7 as uuidv7 } from 'uuid';
 import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
+import { fieldVi } from '../common/field-labels';
 import { ScopeService } from '../common/scope.service';
 import { catalogWrite } from '../catalog/catalog-db';
 import { rule, SALE_TYPE_VI, type SaleUnitType } from '../catalog/catalog-rules';
@@ -405,8 +406,7 @@ export class LabelsService {
     const [f] = await this.tx.$queryRaw<{ kind: string; status: string }[]>`
       SELECT kind, status::text FROM core.files WHERE id = ${id}::uuid FOR SHARE`;
     if (!f) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy file logo', { field });
-    if (f.kind !== 'BRAND_LOGO' || f.status !== 'READY')
-      throw rule('Logo phải là file BRAND_LOGO đã tải xong (READY)', { field });
+    if (f.kind !== 'BRAND_LOGO' || f.status !== 'READY') throw rule('Logo phải là ảnh logo đã tải lên xong', { field });
   }
 
   async updateBrand(b: BrandUpdate, userId: string) {
@@ -537,7 +537,7 @@ export class LabelsService {
 function ruleUnique(e: unknown): never {
   if (e instanceof AppError && e.code === 'VERSION_CONFLICT') {
     const f = (e.details?.['field'] as string | undefined) ?? 'priority';
-    throw new AppError('VERSION_CONFLICT', `Trùng ${f} với quy tắc khác`, { reason: 'UNIQUE', field: f });
+    throw new AppError('VERSION_CONFLICT', `Trùng ${fieldVi(f)} với quy tắc khác`, { reason: 'UNIQUE', field: f });
   }
   throw e;
 }

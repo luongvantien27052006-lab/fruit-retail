@@ -109,7 +109,7 @@ export function assertSkuShape(s: SkuShape): void {
     ((s.alertDaysBeforeExpiry !== null && s.alertDaysBeforeExpiry > shelf) ||
       (s.stopAppDaysBeforeExpiry !== null && s.stopAppDaysBeforeExpiry > shelf))
   )
-    throw rule('Số ngày cảnh báo / ngừng bán app không vượt hạn dùng', { field: 'alert_days_before_expiry' });
+    throw rule('Số ngày cảnh báo / ngừng bán qua ứng dụng không vượt hạn dùng', { field: 'alert_days_before_expiry' });
 }
 
 export interface UnitRow {

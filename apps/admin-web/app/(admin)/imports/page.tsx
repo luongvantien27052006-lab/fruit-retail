@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '../../../components/Alert';
-import { bff, downloadBlob, saveUrl, uploadFile } from '../../../lib/client/api';
+import { bff, downloadBlob, fieldLabel, saveUrl, uploadFile } from '../../../lib/client/api';
 import { dt } from '../../../lib/client/format';
 import type { ImportJob } from '../../../lib/client/types';
 import { useAction } from '../../../lib/client/use-action';
@@ -261,7 +261,7 @@ export default function ImportsPage() {
                       <td>{r.row}</td>
                       <td>{ROW_VI[r.status]}</td>
                       <td className="mono">{r.key ?? '—'}</td>
-                      <td>{r.field ?? '—'}</td>
+                      <td>{r.field ? fieldLabel(r.field) : '—'}</td>
                       <td className="wrap">
                         {r.message ?? ''}
                         {r.duplicate_of ? ` (trùng ${r.duplicate_of})` : ''}

@@ -8,7 +8,7 @@ import { useAction } from '../../../lib/client/use-action';
 
 const LOGOS = [
   ['logo_mono_file_id', 'Logo đen trắng (in phiếu)'],
-  ['logo_color_file_id', 'Logo màu (app, tem)'],
+  ['logo_color_file_id', 'Logo màu (ứng dụng, tem)'],
 ] as const;
 
 /** §18.5 — thương hiệu: tên, hotline, địa chỉ hiển thị, chân phiếu, màu, chính sách riêng tư, logo (PNG / JPEG ≤ 1 MB). */

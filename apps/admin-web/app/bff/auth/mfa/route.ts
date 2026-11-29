@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
     r = await publicCall(req, '/auth/2fa/verify', { code: input['code'] }, challenge, dev.id);
   else if (typeof input['recovery_code'] === 'string')
     r = await publicCall(req, '/auth/2fa/recover', { recovery_code: input['recovery_code'] }, challenge, dev.id);
-  else return badRequest('Cần code hoặc recovery_code');
+  else return badRequest('Cần mã 6 số hoặc mã khôi phục');
 
   if (r.status !== 200) {
     const res = json(r.status, r.body);

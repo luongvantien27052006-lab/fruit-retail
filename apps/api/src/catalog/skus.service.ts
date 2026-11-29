@@ -4,6 +4,7 @@ import { ClsService } from 'nestjs-cls';
 import { v7 as uuidv7 } from 'uuid';
 import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
+import { fieldVi } from '../common/field-labels';
 import type { RequestStore } from '../common/request-context';
 import type { Prisma, Sku, SkuUnit, Unit } from '../generated/prisma/client';
 import { assertGs1Checksum, catalogWrite } from './catalog-db';
@@ -83,7 +84,7 @@ export interface SkuListQuery {
 
 const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy mặt hàng');
 const conflict = (field: string) =>
-  new AppError('VERSION_CONFLICT', `Trùng ${field} với bản ghi khác (gồm cả đơn vị của mặt hàng đã lưu trữ)`, {
+  new AppError('VERSION_CONFLICT', `Trùng ${fieldVi(field)} với bản ghi khác (gồm cả đơn vị của mặt hàng đã lưu trữ)`, {
     reason: 'UNIQUE',
     field,
   });

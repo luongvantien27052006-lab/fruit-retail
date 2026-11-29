@@ -275,7 +275,7 @@ function StorePanel({ store, reload }: { store: Store; reload: () => Promise<voi
               <input name="lng" defaultValue={store.lng ?? ''} inputMode="decimal" />
             </label>
             <label>
-              Năng lực đơn app / giờ
+              Năng lực đơn qua ứng dụng mỗi giờ
               <input name="cap" defaultValue={store.app_capacity_per_hour ?? ''} inputMode="numeric" />
             </label>
             <label>
@@ -293,7 +293,7 @@ function StorePanel({ store, reload }: { store: Store; reload: () => Promise<voi
               </select>
             </label>
             <label>
-              Đơn app
+              Đơn qua ứng dụng
               <select name="app_status" defaultValue={store.app_status}>
                 <option value="ONLINE">Nhận đơn</option>
                 <option value="PAUSED">Tạm dừng</option>
@@ -310,7 +310,7 @@ function StorePanel({ store, reload }: { store: Store; reload: () => Promise<voi
               </label>
             ))}
           </div>
-          <p className="muted">Nhận đơn app cần đủ tọa độ, giờ mở và năng lực đơn / giờ.</p>
+          <p className="muted">Nhận đơn qua ứng dụng cần đủ tọa độ, giờ mở và năng lực đơn / giờ.</p>
           <div className="row">
             <button type="submit" disabled={a.busy || !!store.archived_at}>
               Lưu cửa hàng

@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '../../../components/Alert';
-import { bff } from '../../../lib/client/api';
+import { bff, fieldLabel } from '../../../lib/client/api';
 import { money, parseIntOrNull } from '../../../lib/client/format';
 import {
   SALE_TYPE_VI,
@@ -381,7 +381,7 @@ function SkusTab() {
     for (const k of ['std_weight_g', 'weight_min_g', 'weight_max_g', 'tare_g', 'shelf_life_days']) {
       const v = parseIntOrNull(s(k));
       if (v === undefined) {
-        a.setErr(`Ô ${k} phải là số nguyên`);
+        a.setErr(`Ô "${fieldLabel(k)}" phải là số nguyên`);
         return;
       }
       if (v !== null) ints[k] = v;

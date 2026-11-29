@@ -110,7 +110,11 @@ export class AdminAccountsService {
     await this.authLock(id);
     const u = await this.target(id, 'staff:write');
     // L1: chỉ khóa tài khoản đang ACTIVE — DISABLED/LOCKED giữ nguyên (khóa DISABLED rồi mở khóa sẽ hồi sinh tài khoản)
-    if (u.status !== 'ACTIVE') throw new AppError('INVALID_STATE_TRANSITION', `Tài khoản đang ${u.status}`);
+    if (u.status !== 'ACTIVE')
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        `Tài khoản ${({ ACTIVE: 'đang hoạt động', LOCKED: 'đang bị khóa', DISABLED: 'đã ngừng' } as Record<string, string>)[u.status] ?? 'không ở trạng thái hoạt động'}`,
+      );
     if (u.type === 'MASTER') await this.assertNotLastMaster(id);
     await this.tx.user.update({ where: { id }, data: { status: 'LOCKED' }, select: { id: true } });
     const revoked = await this.revokeAll(id, 'USER_LOCKED');
@@ -135,7 +139,10 @@ export class AdminAccountsService {
     // LOCKED (Master khóa) hoặc ACTIVE đang bị khóa TẠM do nhập sai (ADR-030: Master gỡ được khóa tạm của Master khác)
     const temp = u.status === 'ACTIVE' && (await hasTempLock(this.tx, id));
     if (u.status !== 'LOCKED' && !temp)
-      throw new AppError('INVALID_STATE_TRANSITION', `Tài khoản đang ${u.status} và không bị khóa tạm`);
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        `Tài khoản ${({ ACTIVE: 'đang hoạt động', LOCKED: 'đang bị khóa', DISABLED: 'đã ngừng' } as Record<string, string>)[u.status] ?? 'không ở trạng thái hoạt động'} và không bị khóa tạm`,
+      );
     if (u.status === 'LOCKED')
       await this.tx.user.update({ where: { id }, data: { status: 'ACTIVE' }, select: { id: true } });
     await clearAllLocks(this.tx, id);

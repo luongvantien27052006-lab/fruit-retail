@@ -1,5 +1,6 @@
 import { dbErrorDetails, findSqlState, isDbError } from '../common/db-errors';
 import { AppError } from '../common/errors';
+import { fieldVi } from '../common/field-labels';
 import { rule } from './catalog-rules';
 
 /** Ràng buộc unique của danh mục ⇒ tên trường báo cho client (409). */
@@ -41,7 +42,7 @@ export function catalogDbError(err: unknown): unknown {
     const field = UNIQUE_FIELDS.find(([re]) => re.test(where))?.[1];
     return new AppError(
       'VERSION_CONFLICT',
-      field ? `Trùng ${field} với bản ghi khác` : 'Dữ liệu trùng với bản ghi đã có',
+      field ? `Trùng ${fieldVi(field)} với bản ghi khác` : 'Dữ liệu trùng với bản ghi đã có',
       {
         reason: 'UNIQUE',
         ...(field ? { field } : {}),

@@ -64,7 +64,10 @@ const BrandUpdate = z
     privacy_url: z
       .string()
       .max(500)
-      .regex(/^https:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&()*+,;=%]{1,492}$/, 'đường dẫn https://… (ký tự URL hợp lệ)')
+      .regex(
+        /^https:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&()*+,;=%]{1,492}$/,
+        'đường dẫn bắt đầu bằng https:// và chỉ gồm ký tự hợp lệ của đường dẫn',
+      )
       .refine((v) => {
         try {
           const u = new URL(v);

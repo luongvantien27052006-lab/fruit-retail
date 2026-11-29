@@ -106,6 +106,64 @@ const FIELD_VI: Record<string, string> = {
   code: 'mã 6 số',
 };
 
+/**
+ * Tên tiếng Việt của trường dữ liệu danh mục / tổ chức / nhà cung cấp (báo cáo nhập Excel, ô nhập sai) — không hiện khóa
+ * code (`scale_plu`…) cho người dùng (Tiến 2026-11-30).
+ */
+export const DATA_FIELD_VI: Readonly<Record<string, string>> = {
+  category: 'Danh mục',
+  product: 'Sản phẩm',
+  sku_code: 'Mã mặt hàng',
+  sku_id: 'Mặt hàng',
+  sale_unit_type: 'Kiểu bán',
+  retail_price: 'Giá lẻ',
+  std_weight_g: 'Khối lượng chuẩn (gam)',
+  weight_min_g: 'Khối lượng tối thiểu (gam)',
+  weight_max_g: 'Khối lượng tối đa (gam)',
+  tare_g: 'Bì (gam)',
+  scale_plu: 'Mã cân',
+  sold_by_scale: 'Bán qua cân',
+  barcode: 'Mã vạch',
+  shelf_life_days: 'Hạn dùng (ngày)',
+  has_ripeness: 'Theo dõi độ chín',
+  is_high_value: 'Hàng giá trị cao',
+  cold_required: 'Cần giữ lạnh',
+  alert_days_before_expiry: 'Cảnh báo trước hạn (ngày)',
+  stop_app_days_before_expiry: 'Ngừng bán qua ứng dụng trước hạn (ngày)',
+  shrink_norm_bps_week: 'Định mức hao hụt (phần vạn mỗi tuần)',
+  storage_note: 'Ghi chú bảo quản',
+  fixed_g: 'Khối lượng cố định (gam)',
+  factor_g: 'Quy đổi (gam)',
+  factor_units: 'Quy đổi (số đơn vị)',
+  unit_code: 'Đơn vị',
+  price: 'Giá',
+  global: 'Giá chung',
+  type: 'Loại',
+  contact_name: 'Người liên hệ',
+  phone: 'Số điện thoại',
+  bank_name: 'Ngân hàng',
+  account_number: 'Số tài khoản',
+  account_holder: 'Chủ tài khoản',
+  payment_terms_days: 'Kỳ hạn thanh toán (ngày)',
+  note: 'Ghi chú',
+  address: 'Địa chỉ',
+  lat: 'Vĩ độ',
+  lng: 'Kinh độ',
+  opening_hours: 'Giờ mở cửa',
+  app_capacity_per_hour: 'Năng lực đơn qua ứng dụng mỗi giờ',
+  pattern: 'Mẫu',
+  priority: 'Thứ tự ưu tiên',
+  privacy_url: 'Chính sách riêng tư',
+  primary_color: 'Màu chính',
+  hotline: 'Số đường dây nóng',
+  sort: 'Thứ tự',
+  bytes: 'Dung lượng file',
+  mime: 'Loại file',
+};
+
+/** tên trường cho người dùng; không có trong bảng ⇒ chữ chung (không lộ khóa code) */
+export const fieldLabel = (k: string): string => DATA_FIELD_VI[k] ?? FIELD_VI[k] ?? 'dữ liệu khác';
+
 /** Thông điệp cho người dùng; lỗi dữ liệu (400) nêu rõ trường sai thay vì câu chung chung (review cổng CP03). */
 export function errorText(e: unknown): string {
   if (!(e instanceof ApiFailure)) return 'Không kết nối được — thử lại';
@@ -115,7 +173,8 @@ export function errorText(e: unknown): string {
     const fields = (Array.isArray(d.issues) ? d.issues.map((i) => String(i.path ?? '')) : [])
       .map((f) => f.split('.').pop() ?? f)
       .filter((f, i, a) => f && a.indexOf(f) === i);
-    if (fields.length) return `${e.error.message}: ${fields.map((f) => FIELD_VI[f] ?? f).join(', ')}`;
+    if (fields.length)
+      return `${e.error.message}: ${fields.map((f) => FIELD_VI[f] ?? DATA_FIELD_VI[f] ?? 'dữ liệu khác').join(', ')}`;
   }
   return e.error.message;
 }

@@ -21,7 +21,11 @@ const KINDS: Record<string, { mimes: readonly string[]; maxBytes: number }> = {
 };
 
 const tooBig = (max: number) =>
-  json(413, { code: 'INVALID_REQUEST', message: `File tối đa ${max / (1024 * 1024)} MB`, details: { field: 'bytes' } });
+  json(413, {
+    code: 'INVALID_REQUEST',
+    message: `File tối đa ${max / (1024 * 1024)} megabyte`,
+    details: { field: 'bytes' },
+  });
 
 /** Đọc thân theo luồng, dừng ngay khi vượt trần (không tin Content-Length). */
 async function readLimited(req: NextRequest, max: number): Promise<Buffer | null> {

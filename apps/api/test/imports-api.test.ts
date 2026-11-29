@@ -373,6 +373,11 @@ describe('Nhập / xuất Excel (CP04 lát 5)', () => {
     await wb2.xlsx.load(await got.arrayBuffer());
     const head = (wb2.worksheets[0]?.getRow(1).values as unknown[]).slice(1, CATALOG_COLUMNS.length + 1);
     expect(head).toEqual(CATALOG_COLUMNS.map((c) => c.label));
+    // xuất ⇒ nhập lại nguyên file (tiêu đề chỉ tên tiếng Việt, kiểu bán tên tiếng Việt): không dòng nào lỗi
+    const back = await runImport(Buffer.from(await wb2.xlsx.writeBuffer()), { mode: 'SKIP', dry_run: true });
+    expect(back.status).toBe('COMPLETED');
+    expect(back.report.errors).toBe(0);
+    expect(back.report.rows.filter((r) => r.status === 'ERROR')).toEqual([]);
 
     await e.master.post('/admin/suppliers', {
       code: `EXP${e.hex()}`,

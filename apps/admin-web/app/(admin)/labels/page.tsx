@@ -375,7 +375,7 @@ function RulesTab() {
                 <td>{RULE_TYPE_VI[r.type] ?? r.type}</td>
                 <td className="mono">
                   {r.pattern}
-                  {r.ean13_checksum ? ' · kiểm số mã vạch 13 số' : ''}
+                  {r.ean13_checksum ? ' · kiểm tra chữ số cuối mã vạch 13 số' : ''}
                   {r.value_scale !== 1 ? ` · ×${r.value_scale}` : ''}
                 </td>
                 <td>
@@ -452,7 +452,7 @@ function RulesTab() {
           </select>
         </label>
         <label className="check">
-          <input type="checkbox" name="ean13_checksum" defaultChecked /> Kiểm số kiểm của mã vạch 13 số
+          <input type="checkbox" name="ean13_checksum" defaultChecked /> Kiểm tra chữ số cuối của mã vạch 13 số
         </label>
         <div>
           <button type="submit" disabled={a.busy}>

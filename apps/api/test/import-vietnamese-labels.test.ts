@@ -43,6 +43,26 @@ describe('file Excel: tiêu đề cột chỉ là tên tiếng Việt (file mẫ
     expect(old.rows[0]?.values['sku_code']).toBe('CAM-1');
   });
 
+  it('chữ có dấu dạng tổ hợp (NFD) vẫn khớp tên cột và kiểu bán; trùng cột (tên mới + khóa cũ) ⇒ báo bằng tên tiếng Việt', async () => {
+    const nfd = (s: string) => s.normalize('NFD');
+    const s = await readSheet(
+      await file([nfd('Danh mục'), nfd('Sản phẩm'), nfd('Mã mặt hàng'), nfd('Tên mặt hàng'), nfd('Kiểu bán')]),
+      keys,
+      labels,
+    );
+    expect(s.missing.filter((k) => ['category', 'product', 'sku_code', 'name', 'sale_unit_type'].includes(k))).toEqual(
+      [],
+    );
+    const r = CatalogRow.safeParse({ ...base, sale_unit_type: nfd('Bán cân') });
+    expect(r.success && r.data.sale_unit_type).toBe('WEIGHT');
+    await expect(readSheet(await file(['Mã mặt hàng', 'Mã SKU (sku_code)']), keys, labels)).rejects.toThrow(
+      'Cột "Mã mặt hàng" xuất hiện hai lần',
+    );
+    // tên cũ "(g)" của file mẫu bản trước vẫn khớp
+    const g = await readSheet(await file(['Khối lượng chuẩn (g)']), keys, labels);
+    expect(g.missing).not.toContain('std_weight_g');
+  });
+
   it('file dựng từ file mẫu MỚI: đọc đủ mọi cột (tên kết thúc "(gam)" không bị hiểu là khóa "gam")', async () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load((await templateXlsx('CATALOG')) as unknown as ArrayBuffer);

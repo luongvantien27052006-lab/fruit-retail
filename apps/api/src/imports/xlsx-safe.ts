@@ -355,8 +355,11 @@ export async function readSheet(
   header.eachCell({ includeEmpty: false }, (c, col) => {
     const t = cellValue(c.value);
     if (typeof t !== 'string') return;
+    // ưu tiên tên tiếng Việt đầy đủ (tên có thể kết thúc bằng "(gam)" — không được hiểu nhầm là khóa "gam"), rồi khóa
+    // trong ngoặc của file cũ, rồi đúng khóa
     const m = /\(([a-z_]+)\)\s*\*?\s*$/.exec(t) ?? /^\s*([a-z_]+)\s*\*?\s*$/.exec(t);
-    const k = m?.[1] ?? byLabel.get(norm(t));
+    const byKey = m?.[1] !== undefined && keys.includes(m[1]) ? m[1] : undefined;
+    const k = byLabel.get(norm(t)) ?? byKey;
     if (!k || !keys.includes(k)) return;
     if (seen.has(k)) throw new XlsxRejected('DUPLICATE_COLUMN', `Cột ${k} xuất hiện hai lần`);
     seen.add(k);

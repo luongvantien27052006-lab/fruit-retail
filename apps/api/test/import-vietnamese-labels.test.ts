@@ -42,6 +42,16 @@ describe('file Excel: tiêu đề cột chỉ là tên tiếng Việt (file mẫ
     );
     expect(old.rows[0]?.values['sku_code']).toBe('CAM-1');
   });
+
+  it('file dựng từ file mẫu MỚI: đọc đủ mọi cột (tên kết thúc "(gam)" không bị hiểu là khóa "gam")', async () => {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await templateXlsx('CATALOG')) as unknown as ArrayBuffer);
+    const s = await readSheet(Buffer.from(await wb.xlsx.writeBuffer()), keys, labels);
+    expect(s.missing).toEqual([]);
+    const sample = s.rows[0]?.values ?? {};
+    expect(Object.keys(sample).sort()).toEqual([...keys].sort());
+    for (const c of CATALOG_COLUMNS) expect(c.label, c.key).not.toMatch(/\(g\)/);
+  });
 });
 
 // Tiến 2026-11-30: không viết tắt / không bắt gõ mã tiếng Anh trên file Excel người dùng điền.

@@ -196,7 +196,7 @@ describe('báo lỗi từng dòng: không lặp tên cột ("Mã mặt hàng: m�
     const lines = rowIssues(r.error, Object.fromEntries(SUPPLIER_COLUMNS.map((c) => [c.key, c.label]))).map(
       (i) => `${i.label}: ${i.message}`,
     );
-    for (const l of lines) expect(l, l).not.toMatch(/: (và|hoặc|hay|với|cùng)\b/);
-    expect(lines.join('\n')).toMatch(/chủ tài khoản/);
+    for (const l of lines) expect(l, l).not.toMatch(/: (và|hoặc|hay|với|cùng)(?=\s|$)/);
+    expect(lines).toContain('Số tài khoản: số tài khoản và chủ tài khoản đi cùng nhau');
   });
 });

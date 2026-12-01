@@ -319,7 +319,8 @@ function dropLabel(message: string, label: string): string {
     .trim();
   if (base && nfc.toLowerCase().startsWith(`${base.toLowerCase()} `)) {
     const rest = nfc.slice(base.length).trim();
-    if (rest && !/^(và|hoặc|hay|với|cùng)\b/i.test(rest)) return rest;
+    // `\b` của JS không coi chữ có dấu ("à") là chữ ⇒ dùng (?=\s|$) (review vòng 5)
+    if (rest && !/^(và|hoặc|hay|với|cùng)(?=\s|$)/i.test(rest)) return rest;
   }
   return message;
 }

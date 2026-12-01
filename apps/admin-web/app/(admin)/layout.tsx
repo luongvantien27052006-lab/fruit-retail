@@ -29,6 +29,9 @@ export default async function AdminLayout({ children }: { children: ReactNode })
               <NavLink href="/labels">Tem &amp; mã vạch</NavLink>
               <NavLink href="/org">Cửa hàng &amp; kho</NavLink>
               <NavLink href="/suppliers">Nhà cung cấp</NavLink>
+              <NavLink href="/purchasing">Nhập hàng</NavLink>
+              <NavLink href="/batches">Lô hàng</NavLink>
+              <NavLink href="/supplier-returns">Trả nhà cung cấp</NavLink>
               <NavLink href="/brand">Thương hiệu</NavLink>
               <NavLink href="/staff">Nhân viên</NavLink>
               <NavLink href="/devices">Máy bán hàng tại quầy</NavLink>

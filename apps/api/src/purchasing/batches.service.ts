@@ -142,6 +142,12 @@ export class BatchesService {
     };
   }
 
+  /** Loại thùng / sọt và bì chuẩn (danh mục CP04) — màn nhận hàng chọn để tự điền bì */
+  async containerTypes() {
+    const rows = await this.tx.containerType.findMany({ where: { archivedAt: null }, orderBy: { code: 'asc' } });
+    return { items: rows.map((c) => ({ id: c.id, code: c.code, name: c.name, tare_g: c.tareG })) };
+  }
+
   async landedCostTypes() {
     const rows = await this.tx.landedCostType.findMany({ where: { archivedAt: null }, orderBy: [{ sort: 'asc' }] });
     return {

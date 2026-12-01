@@ -244,3 +244,142 @@ export interface Brand {
   logo_color_file_id: string | null;
   updated_at: string;
 }
+
+// ───────────────────────────── Mua hàng (CP05) ─────────────────────────────
+export type DocumentStatus = 'DRAFT' | 'COMPLETED' | 'CANCELLED';
+export type QcResult = 'PASS' | 'PARTIAL' | 'FAIL';
+export type BatchStatus = 'ACTIVE' | 'PENDING_COST' | 'DEPLETED' | 'WRITTEN_OFF';
+export type AllocationMethod = 'NET_WEIGHT' | 'VALUE' | 'CONTAINERS' | 'EQUAL' | 'MANUAL';
+export interface Named {
+  id: string;
+  code: string;
+  name: string;
+}
+export interface UserRef {
+  id: string;
+  name: string | null;
+}
+export interface ReceiptLine {
+  id: string;
+  line_no: number;
+  sku: { id: string; sku_code: string; name: string; sale_unit_type: SaleUnitType };
+  sku_unit: { id: string; name: string } | null;
+  container_type: Named | null;
+  containers: number;
+  container_tare_g: number;
+  gross_g: number;
+  net_g: number;
+  units: number | null;
+  avg_piece_g: number | null;
+  brix_x10: number[];
+  ripeness_stage: number | null;
+  qc_result: QcResult;
+  rejected_g: number;
+  rejected_units: number;
+  reject_reason: string | null;
+  accepted_g: number;
+  accepted_units: number;
+  has_price: boolean;
+  invoice_price_per_kg?: number | null;
+  invoice_price_per_unit?: number | null;
+  invoice_amount?: number | null;
+  expiry_date: string | null;
+  batch: { id: string; code: string; status: BatchStatus } | null;
+}
+export interface ReceiptCost {
+  id: string;
+  type_code: string;
+  type_name: string;
+  amount: number;
+  method: AllocationMethod;
+  payer: 'SUPPLIER' | 'OTHER';
+  note: string | null;
+  allocated_at: string | null;
+}
+export interface Receipt {
+  id: string;
+  code: string;
+  status: DocumentStatus;
+  version: number;
+  supplier: Named;
+  location: Named;
+  received_at: string;
+  invoice_ref: string | null;
+  note: string | null;
+  created_by: UserRef;
+  created_at: string;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  can_see_price: boolean;
+  costs: ReceiptCost[];
+  lines: ReceiptLine[];
+}
+export interface ReceiptListItem {
+  id: string;
+  code: string;
+  status: DocumentStatus;
+  supplier: Named;
+  location: Named;
+  received_at: string;
+  invoice_ref: string | null;
+  line_count: number;
+  created_by: UserRef;
+  created_at: string;
+  completed_at: string | null;
+  cancelled_at: string | null;
+}
+export interface Batch {
+  id: string;
+  code: string;
+  status: BatchStatus;
+  version: number;
+  sku: { id: string; sku_code: string; name: string; sale_unit_type: SaleUnitType };
+  supplier: Named | null;
+  receipt: { id: string; code: string } | null;
+  received_at: string;
+  expiry_date: string | null;
+  alert_date: string | null;
+  stop_sell_app_date: string | null;
+  qty_in_g: number;
+  qty_in_units: number;
+  invoice_amount?: number | null;
+  landed_extra_amount?: number;
+}
+export interface ContainerType {
+  id: string;
+  code: string;
+  name: string;
+  tare_g: number;
+}
+export interface LandedCostType {
+  code: string;
+  name: string;
+  default_method: AllocationMethod;
+  default_payer: 'SUPPLIER' | 'OTHER';
+  refundable_on_return: boolean;
+}
+export interface SupplierReturn {
+  id: string;
+  code: string;
+  status: DocumentStatus;
+  version: number;
+  supplier: Named;
+  location: Named;
+  receipt: { id: string; code: string } | null;
+  reason: string | null;
+  created_by: UserRef;
+  created_at: string;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  can_see_price: boolean;
+  lines: {
+    id: string;
+    batch: { id: string; code: string };
+    sku: { id: string; sku_code: string; name: string; sale_unit_type: SaleUnitType };
+    qty_g: number;
+    qty_units: number;
+    refund_landed_amount?: number;
+  }[];
+}

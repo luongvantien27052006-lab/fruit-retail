@@ -59,16 +59,22 @@ export async function POST(req: NextRequest) {
   if (Buffer.byteLength(text) > MAX_PAYLOAD) return errorPage(413, 'Quá nhiều tem');
   const form = new URLSearchParams(text);
   if (!csrfTokenOk(req, form.get('csrf'), true)) return errorPage(403, 'Yêu cầu bị chặn (CSRF/Origin) — tải lại trang');
-  const payload = form.get('payload') ?? '';
+  // `kind`: "shelf" (tem giá kệ — mặc định) hoặc "batch" (tem lô mã QR — CP05). Chỉ hai đích cố định, không nhận đường dẫn
+  let payload: string;
+  let path = '/admin/shelf-labels';
   try {
-    const p: unknown = JSON.parse(payload);
+    const p: unknown = JSON.parse(form.get('payload') ?? '');
     if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('payload');
+    const { kind, ...rest } = p as Record<string, unknown>;
+    if (kind === 'batch') path = '/admin/batch-labels';
+    else if (kind !== undefined && kind !== 'shelf') throw new Error('kind');
+    payload = JSON.stringify(rest);
   } catch {
     return errorPage(400, 'Yêu cầu không hợp lệ');
   }
   // Idempotency-Key do BFF sinh: hợp đồng ghi tham số này cho mọi POST quản trị (API hiện chưa bắt buộc)
   const key = randomBytes(18).toString('base64url');
-  const u = await upstream(req, '/admin/shelf-labels', 'POST', payload, key, true);
+  const u = await upstream(req, path, 'POST', payload, key, true);
   if (u.loggedOut) return withSession(req, u, errorPage(401, 'Phiên đã hết — đăng nhập lại'));
   if (!u.raw || !u.raw.type.toLowerCase().startsWith('text/html')) {
     const b = (u.body && typeof u.body === 'object' ? u.body : {}) as { message?: unknown };

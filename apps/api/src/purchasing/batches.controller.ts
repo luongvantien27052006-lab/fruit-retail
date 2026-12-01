@@ -72,6 +72,12 @@ export class BatchesController {
     res.end(out.html);
   }
 
+  @RequirePermission('catalog:read')
+  @Get('container-types')
+  containerTypes() {
+    return this.batches.containerTypes();
+  }
+
   @RequirePermission('purchase_price:write')
   @Get('landed-cost-types')
   landedCostTypes() {

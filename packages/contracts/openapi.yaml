@@ -10374,6 +10374,31 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/container-types:
+    get:
+      operationId: getAdminContainerTypes
+      tags: [inventory]
+      summary: 'Loại thùng / sọt và bì chuẩn (màn nhận hàng)'
+      x-permission: 'catalog:read'
+      x-spec-ref: '§5.3'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerTypeList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/landed-cost-types:
     get:
       operationId: getAdminLandedCostTypes
@@ -13578,6 +13603,28 @@ components:
         next_after:
           type: [string, 'null']
           format: uuid
+    ContainerTypeList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, code, name, tare_g]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+                format: uuid
+              code:
+                type: string
+              name:
+                type: string
+              tare_g:
+                type: integer
+                description: 'bì chuẩn (gam)'
     Supplier:
       type: object
       description: >-

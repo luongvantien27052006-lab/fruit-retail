@@ -4655,6 +4655,107 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/costs:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminReceiptsIdCosts
+      tags: [inventory]
+      summary: 'Thêm chi phí nhập (phiếu tạm: phân bổ khi hoàn thành; đã hoàn thành: chi phí đến muộn, phân bổ ngay)'
+      x-permission: 'purchase_price:write'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCostRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/costs/{entry_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: entry_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: deleteAdminReceiptsIdCostsEntryId
+      tags: [inventory]
+      summary: 'Xóa chi phí nhập của phiếu tạm'
+      x-permission: 'purchase_price:write'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/receipts/{id}/complete:
     parameters:
       - name: id
@@ -4678,7 +4779,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/VersionRequest'
+              $ref: '#/components/schemas/ReceiptCompleteRequest'
       responses:
         '200':
           description: Thành công
@@ -9680,6 +9781,73 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/batches:
+    get:
+      operationId: getAdminBatches
+      tags: [inventory]
+      summary: 'Danh sách lô (lọc trạng thái — "chờ giá", mặt hàng, phiếu nhận)'
+      x-permission: 'batch:read'
+      x-spec-ref: '§5.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/BatchStatus'
+        - name: sku_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: receipt_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 32
+            description: 'mã lô chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/batches/{id}/cost:
     parameters:
       - name: id
@@ -9690,10 +9858,9 @@ paths:
           format: uuid
     post:
       operationId: postAdminBatchesIdCost
-      tags: [admin]
-      summary: 'Nhập/sửa giá nhập lô (step-up nếu đã bán)'
+      tags: [inventory]
+      summary: 'Nhập giá cho lô chờ giá / sửa giá nhập (lô đã có bán: chỉ Master + xác thực lại, kiểm trong dịch vụ)'
       x-permission: 'batch:cost_write'
-      x-step-up: true
       x-spec-ref: '§5.4'
       x-detail-cp: CP05
       parameters:
@@ -9704,14 +9871,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PendingBody'
+              $ref: '#/components/schemas/BatchCostRequest'
       responses:
         '200':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/Batch'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -9724,6 +9891,31 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/landed-cost-types:
+    get:
+      operationId: getAdminLandedCostTypes
+      tags: [inventory]
+      summary: 'Các loại chi phí nhập (cước xe lạnh, bốc xếp…)'
+      x-permission: 'purchase_price:read'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LandedCostTypeList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -12123,16 +12315,6 @@ components:
           maximum: 2000000000
         line:
           $ref: '#/components/schemas/ReceiptLinePatch'
-    VersionRequest:
-      type: object
-      description: 'Thao tác theo phiên bản (chống ghi đè).'
-      required: [version]
-      additionalProperties: false
-      properties:
-        version:
-          type: integer
-          minimum: 0
-          maximum: 2000000000
     ReceiptCancelRequest:
       type: object
       required: [version, reason]
@@ -12279,7 +12461,7 @@ components:
     Receipt:
       type: object
       description: 'Phiếu nhận hàng nhà cung cấp (§5.3, §21.3.2).'
-      required: [id, code, status, version, supplier, location, received_at, invoice_ref, note, created_by, created_at, completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason, can_see_price, lines]
+      required: [id, code, status, version, supplier, location, received_at, invoice_ref, note, created_by, created_at, completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason, can_see_price, costs, lines]
       additionalProperties: false
       properties:
         id:
@@ -12344,6 +12526,11 @@ components:
           type: [string, 'null']
         can_see_price:
           type: boolean
+        costs:
+          type: array
+          description: 'rỗng khi người xem không có purchase_price:read'
+          items:
+            $ref: '#/components/schemas/ReceiptCost'
         lines:
           type: array
           items:
@@ -12414,6 +12601,252 @@ components:
         next_after:
           type: [string, 'null']
           format: uuid
+    BatchStatus:
+      type: string
+      enum: [ACTIVE, PENDING_COST, DEPLETED, WRITTEN_OFF]
+      description: 'Đang bán / Chờ giá / Hết hàng / Đã hủy hàng'
+    ReceiptCompleteRequest:
+      type: object
+      description: 'Hoàn thành phiếu; chỉ định tay số tiền chi phí nhập cho từng dòng (cần quyền ghi giá).'
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        manual_allocations:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [entry_id, shares]
+            additionalProperties: false
+            properties:
+              entry_id:
+                type: string
+                format: uuid
+              shares:
+                type: array
+                minItems: 1
+                maxItems: 500
+                items:
+                  type: object
+                  required: [line_id, amount]
+                  additionalProperties: false
+                  properties:
+                    line_id:
+                      type: string
+                      format: uuid
+                    amount:
+                      type: integer
+                      minimum: 0
+                      maximum: 1000000000000
+    ReceiptCostRequest:
+      type: object
+      required: [version, type_code, amount]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        type_code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]{0,31}$
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 1000000000000
+        method:
+          type: string
+          enum: [NET_WEIGHT, VALUE, CONTAINERS, EQUAL, MANUAL]
+          description: 'theo khối lượng tịnh / theo giá trị / theo số thùng / chia đều theo dòng / chỉ định tay'
+        payer:
+          type: string
+          enum: [SUPPLIER, OTHER]
+          description: 'nhà cung cấp thu (cộng nợ nhà cung cấp) / trả bên khác'
+        note:
+          type: [string, 'null']
+          maxLength: 500
+        manual_shares:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: object
+            required: [line_id, amount]
+            additionalProperties: false
+            properties:
+              line_id:
+                type: string
+                format: uuid
+              amount:
+                type: integer
+                minimum: 0
+                maximum: 1000000000000
+    ReceiptCost:
+      type: object
+      description: 'Khoản chi phí nhập của phiếu (chỉ trả cho người có purchase_price:read).'
+      required: [id, type_code, type_name, amount, method, payer, note, allocated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        type_code:
+          type: string
+        type_name:
+          type: string
+        amount:
+          type: integer
+        method:
+          type: string
+          enum: [NET_WEIGHT, VALUE, CONTAINERS, EQUAL, MANUAL]
+          description: 'theo khối lượng tịnh / theo giá trị / theo số thùng / chia đều theo dòng / chỉ định tay'
+        payer:
+          type: string
+          enum: [SUPPLIER, OTHER]
+          description: 'nhà cung cấp thu (cộng nợ nhà cung cấp) / trả bên khác'
+        note:
+          type: [string, 'null']
+        allocated_at:
+          type: [string, 'null']
+          format: date-time
+    BatchCostRequest:
+      type: object
+      description: 'Ghi đúng một trong hai: invoice_amount hoặc price_per_kg. Sửa giá đã có cần reason; lô đã có bán ⇒ Master + xác thực lại.'
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        invoice_amount:
+          type: integer
+          minimum: 0
+          maximum: 1000000000000
+        price_per_kg:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+        reason:
+          type: [string, 'null']
+          maxLength: 500
+    Batch:
+      type: object
+      description: 'Lô hàng (§5.5). invoice_amount / landed_extra_amount chỉ có khi người xem có purchase_price:read.'
+      required: [id, code, status, version, sku, supplier, receipt, received_at, expiry_date, alert_date, stop_sell_app_date, qty_in_g, qty_in_units]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        status:
+          $ref: '#/components/schemas/BatchStatus'
+        version:
+          type: integer
+        sku:
+          type: object
+          required: [id, sku_code, name, sale_unit_type]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            sku_code:
+              type: string
+            name:
+              type: string
+            sale_unit_type:
+              type: string
+        supplier:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [id, code, name]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                name:
+                  type: string
+        receipt:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [id, code]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+        received_at:
+          type: string
+          format: date-time
+        expiry_date:
+          type: [string, 'null']
+          format: date
+        alert_date:
+          type: [string, 'null']
+          format: date
+        stop_sell_app_date:
+          type: [string, 'null']
+          format: date
+        qty_in_g:
+          type: integer
+        qty_in_units:
+          type: integer
+        invoice_amount:
+          type: [integer, 'null']
+        landed_extra_amount:
+          type: integer
+    BatchList:
+      type: object
+      required: [items, next_after]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Batch'
+        next_after:
+          type: [string, 'null']
+          format: uuid
+    LandedCostTypeList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [code, name, default_method, default_payer, refundable_on_return]
+            additionalProperties: false
+            properties:
+              code:
+                type: string
+              name:
+                type: string
+              default_method:
+                type: string
+                enum: [NET_WEIGHT, VALUE, CONTAINERS, EQUAL, MANUAL]
+                description: 'theo khối lượng tịnh / theo giá trị / theo số thùng / chia đều theo dòng / chỉ định tay'
+              default_payer:
+                type: string
+                enum: [SUPPLIER, OTHER]
+                description: 'nhà cung cấp thu (cộng nợ nhà cung cấp) / trả bên khác'
+              refundable_on_return:
+                type: boolean
     Supplier:
       type: object
       description: >-

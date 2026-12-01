@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { MasterOnly, RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { optText, text, uuid } from '../org/org-fields';
+import { ALLOCATION_METHODS, COST_PAYERS } from './allocation';
 import { DOC_STATUSES, QC_RESULTS, ReceiptsService } from './receipts.service';
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
@@ -62,7 +63,30 @@ const LineUpdate = z
   .object({ version, line: z.object(lineFields).partial().strict() })
   .strict()
   .refine((b) => Object.keys(b.line).length > 0, 'cần ít nhất một trường cần sửa');
-const VersionOnly = z.object({ version }).strict();
+const Shares = z
+  .array(z.object({ line_id: uuid, amount: int(0, 1_000_000_000_000) }).strict())
+  .min(1)
+  .max(500);
+const Complete = z
+  .object({
+    version,
+    manual_allocations: z
+      .array(z.object({ entry_id: uuid, shares: Shares }).strict())
+      .max(50)
+      .optional(),
+  })
+  .strict();
+const CostAdd = z
+  .object({
+    version,
+    type_code: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/, 'mã loại chi phí'),
+    amount: int(1, 1_000_000_000_000),
+    method: z.enum(ALLOCATION_METHODS).optional(),
+    payer: z.enum(COST_PAYERS).optional(),
+    note: optText(500),
+    manual_shares: Shares.optional(),
+  })
+  .strict();
 const Cancel = z.object({ version, reason: text(500).pipe(z.string().min(3, 'lý do tối thiểu 3 ký tự')) }).strict();
 const ReceiptList = z
   .object({
@@ -149,8 +173,8 @@ export class ReceiptsController {
   @RequirePermission('receipt:create')
   @HttpCode(200)
   @Post(':id/complete')
-  complete(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(VersionOnly)) b: z.infer<typeof VersionOnly>) {
-    return this.receipts.complete(id, b.version);
+  complete(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(Complete)) b: z.infer<typeof Complete>) {
+    return this.receipts.complete(id, b.version, b.manual_allocations ?? []);
   }
 
   @RequirePermission('receipt:create')
@@ -159,5 +183,24 @@ export class ReceiptsController {
   @Post(':id/cancel')
   cancel(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(Cancel)) b: z.infer<typeof Cancel>) {
     return this.receipts.cancel(id, b.version, b.reason);
+  }
+
+  /** Chi phí nhập (§5.4, §21.3.5): phiếu tạm ⇒ phân bổ khi hoàn thành; phiếu đã hoàn thành ⇒ chi phí đến muộn, phân bổ ngay */
+  @RequirePermission('purchase_price:write')
+  @HttpCode(200)
+  @Post(':id/costs')
+  addCost(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(CostAdd)) b: z.infer<typeof CostAdd>) {
+    return this.receipts.addCost(id, b);
+  }
+
+  @RequirePermission('purchase_price:write')
+  @Delete(':id/costs/:entry_id')
+  removeCost(
+    @Param('id', new ZodPipe(uuid)) id: string,
+    @Param('entry_id', new ZodPipe(uuid)) entryId: string,
+    @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0).max(2_000_000_000) }).strict()))
+    q: { version: number },
+  ) {
+    return this.receipts.removeCost(id, entryId, q.version);
   }
 }

@@ -1,0 +1,235 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { TransactionHost } from '@nestjs-cls/transactional';
+import { ClsService } from 'nestjs-cls';
+import { v7 as uuidv7 } from 'uuid';
+import type { Principal } from '../common/access';
+import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
+import { AppError } from '../common/errors';
+import type { RequestStore } from '../common/request-context';
+import { escapeLike } from '../catalog/catalog-rules';
+import type { Prisma } from '../generated/prisma/client';
+import { vnDay } from './purchasing-db';
+import { ReceiptsService } from './receipts.service';
+
+export const BATCH_STATUSES = ['ACTIVE', 'PENDING_COST', 'DEPLETED', 'WRITTEN_OFF'] as const;
+
+export interface BatchListQuery {
+  status?: (typeof BATCH_STATUSES)[number];
+  sku_id?: string;
+  receipt_id?: string;
+  q?: string;
+  limit: number;
+  after?: string;
+}
+export interface BatchCostInput {
+  version: number;
+  /** tiền hàng của cả lô (đồng) — hoặc giá theo kg để máy chủ tính trên khối lượng nhận */
+  invoice_amount?: number;
+  price_per_kg?: number;
+  reason?: string | null;
+}
+
+/**
+ * Lô hàng (CP05 lát 3 — §5.4, §5.5): danh sách (lọc "chờ giá"), nhập / sửa giá nhập. Giá vốn của lô = tiền hàng + chi phí
+ * nhập phân bổ; mọi thay đổi ghi `COST_ADJUST` vào sổ kho cùng transaction (ADR-005, trigger kiểm). Sửa giá lô ĐÃ có phát
+ * sinh xuất ⇒ chỉ Master + xác thực lại (≤ 5 phút) + lý do + nhật ký (§5.4); báo cáo đã phát hành không tự đổi.
+ */
+@Injectable()
+export class BatchesService {
+  constructor(
+    @Inject(TransactionHost) private readonly txHost: Tx,
+    private readonly ao: AuditOutboxService,
+    private readonly receipts: ReceiptsService,
+    private readonly cls: ClsService<RequestStore>,
+  ) {}
+
+  private get tx() {
+    return this.txHost.tx;
+  }
+  private principal(): Principal {
+    const p = this.cls.get('principal');
+    if (!p) throw new AppError('AUTHENTICATION_REQUIRED', 'Cần đăng nhập');
+    return p;
+  }
+
+  async list(q: BatchListQuery) {
+    const locs = await this.receipts.locationFilter('batch:read');
+    const where: Prisma.InventoryBatchWhereInput = {
+      ...(locs === 'ALL'
+        ? {}
+        : {
+            OR: [
+              { receiptLine: { receipt: { locationId: { in: locs } } } },
+              { balances: { some: { locationId: { in: locs } } } },
+            ],
+          }),
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.sku_id ? { skuId: q.sku_id } : {}),
+      ...(q.receipt_id ? { receiptLine: { receiptId: q.receipt_id } } : {}),
+      ...(q.q ? { code: { contains: escapeLike(q.q.toUpperCase()) } } : {}),
+      ...(q.after ? { id: { lt: q.after } } : {}),
+    };
+    const rows = await this.tx.inventoryBatch.findMany({
+      where,
+      orderBy: { id: 'desc' },
+      take: q.limit + 1,
+      include: BATCH_INCLUDE,
+    });
+    const page = rows.slice(0, q.limit);
+    const seePrice = this.principal().permissions.has('purchase_price:read');
+    return {
+      items: page.map((b) => wire(b, seePrice)),
+      next_after: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
+    };
+  }
+
+  async landedCostTypes() {
+    const rows = await this.tx.landedCostType.findMany({ where: { archivedAt: null }, orderBy: [{ sort: 'asc' }] });
+    return {
+      items: rows.map((t) => ({
+        code: t.code,
+        name: t.name,
+        default_method: t.defaultMethod,
+        default_payer: t.defaultPayer,
+        refundable_on_return: t.refundableOnReturn,
+      })),
+    };
+  }
+
+  async setCost(id: string, b: BatchCostInput) {
+    const p = this.principal();
+    const locked = await this.tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM core.inventory_batches WHERE id = ${id}::uuid FOR UPDATE`;
+    if (!locked.length) throw notFound();
+    const batch = await this.tx.inventoryBatch.findUniqueOrThrow({ where: { id }, include: BATCH_INCLUDE });
+    if (batch.version !== b.version)
+      throw new AppError('VERSION_CONFLICT', 'Lô vừa được người khác sửa — tải lại rồi thử lại', {
+        reason: 'VERSION',
+        current_version: batch.version,
+      });
+    if (batch.receiptLine?.receipt.status === 'CANCELLED')
+      throw new AppError('INVALID_STATE_TRANSITION', 'Lô thuộc phiếu nhận đã hủy — không nhập giá');
+    if (batch.status === 'WRITTEN_OFF')
+      throw new AppError('INVALID_STATE_TRANSITION', 'Lô đã hủy hàng — không nhập giá');
+    let amount: bigint;
+    if (b.invoice_amount != null) amount = BigInt(b.invoice_amount);
+    else {
+      if (batch.qtyInG <= 0n)
+        throw new AppError(
+          'INVALID_REQUEST',
+          'Lô không có khối lượng nhận — nhập tổng tiền hàng thay cho giá theo kg',
+          {
+            field: 'invoice_amount',
+          },
+        );
+      amount = (BigInt(b.price_per_kg as number) * batch.qtyInG * 2n + 1000n) / 2000n;
+    }
+    const old = batch.invoiceAmount;
+    if (old != null && old === amount) throw new AppError('INVALID_REQUEST', 'Giá nhập không đổi');
+    // nơi ghi điều chỉnh giá vốn: vị trí nhận của phiếu (hoặc nơi lô nhập lần đầu)
+    const first = await this.tx.stockMovement.findFirst({
+      where: {
+        batchId: id,
+        reversalOfId: null,
+        qtyG: { gte: 0 },
+        qtyUnits: { gte: 0 },
+        NOT: { movementType: 'COST_ADJUST' },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { locationId: true },
+    });
+    const locationId = batch.receiptLine?.receipt.locationId ?? first?.locationId;
+    if (!locationId) throw new AppError('INVALID_STATE_TRANSITION', 'Lô chưa nhập kho — không có nơi ghi giá vốn');
+    let delta: bigint;
+    let sold = false;
+    if (old == null) {
+      delta = amount + batch.landedExtraAmount; // lần đầu có giá: ghi cả tiền hàng + chi phí nhập đã phân bổ
+    } else {
+      // §5.4: sửa giá lô đã có bán ⇒ Master + xác thực lại + lý do
+      sold =
+        (await this.tx.stockMovement.count({
+          where: { batchId: id, NOT: { movementType: { in: ['PURCHASE_IN', 'COST_ADJUST'] } } },
+        })) > 0;
+      if (!b.reason) throw new AppError('INVALID_REQUEST', 'Sửa giá nhập đã có cần ghi lý do', { field: 'reason' });
+      if (sold) {
+        if (p.userType !== 'MASTER')
+          throw new AppError('ACTION_FORBIDDEN', 'Lô đã có bán / xuất — chỉ Master được sửa giá nhập');
+        if (!(p.stepUpUntil && p.stepUpUntil.getTime() > Date.now()))
+          throw new AppError('STEP_UP_REQUIRED', 'Lô đã có bán / xuất — cần xác thực lại trước khi sửa giá nhập');
+      }
+      delta = amount - old;
+    }
+    await this.tx.inventoryBatch.update({
+      where: { id },
+      data: {
+        invoiceAmount: amount,
+        ...(batch.status === 'PENDING_COST' ? { status: 'ACTIVE' } : {}),
+        version: { increment: 1 },
+      },
+    });
+    if (delta !== 0n)
+      await this.tx.stockMovement.create({
+        data: {
+          id: uuidv7(),
+          businessDate: new Date(vnDay()),
+          locationId,
+          batchId: id,
+          skuId: batch.skuId,
+          movementType: 'COST_ADJUST',
+          qtyG: 0n,
+          qtyUnits: 0,
+          costAmount: delta,
+          sourceType: 'batch_cost',
+          sourceId: uuidv7(), // mỗi lần nhập / sửa giá là một nguồn riêng
+          reasonCode: old == null ? 'COST_ENTERED' : 'COST_CORRECTED',
+          createdBy: p.userId,
+        },
+      });
+    await this.ao.recordAudit({
+      action: old == null ? 'batch.cost_enter' : 'batch.cost_correct',
+      resourceType: 'inventory_batch',
+      resourceId: id,
+      reason: b.reason ?? undefined,
+      before: { code: batch.code, status: batch.status, invoice_amount: old?.toString() ?? null },
+      after: { invoice_amount: amount.toString(), cost_adjust: delta.toString(), sold_before_change: sold },
+    });
+    const after = await this.tx.inventoryBatch.findUniqueOrThrow({ where: { id }, include: BATCH_INCLUDE });
+    return wire(after, true);
+  }
+}
+
+const BATCH_INCLUDE = {
+  sku: { select: { id: true, skuCode: true, name: true, saleUnitType: true } },
+  supplier: { select: { id: true, code: true, name: true } },
+  receiptLine: {
+    select: { receiptId: true, receipt: { select: { id: true, code: true, status: true, locationId: true } } },
+  },
+} satisfies Prisma.InventoryBatchInclude;
+type BatchRow = Prisma.InventoryBatchGetPayload<{ include: typeof BATCH_INCLUDE }>;
+
+const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy lô');
+
+function wire(b: BatchRow, seePrice: boolean) {
+  return {
+    id: b.id,
+    code: b.code,
+    status: b.status,
+    version: b.version,
+    sku: { id: b.sku.id, sku_code: b.sku.skuCode, name: b.sku.name, sale_unit_type: b.sku.saleUnitType },
+    supplier: b.supplier,
+    receipt: b.receiptLine ? { id: b.receiptLine.receipt.id, code: b.receiptLine.receipt.code } : null,
+    received_at: b.receivedAt,
+    expiry_date: day(b.expiryDate),
+    alert_date: day(b.alertDate),
+    stop_sell_app_date: day(b.stopSellAppDate),
+    qty_in_g: Number(b.qtyInG),
+    qty_in_units: b.qtyInUnits,
+    ...(seePrice
+      ? {
+          invoice_amount: b.invoiceAmount == null ? null : Number(b.invoiceAmount),
+          landed_extra_amount: Number(b.landedExtraAmount),
+        }
+      : {}),
+  };
+}

@@ -9,6 +9,7 @@ import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
 import { escapeLike, stockBase, type SaleUnitType } from '../catalog/catalog-rules';
 import type { Prisma } from '../generated/prisma/client';
+import { type AllocTarget, type AllocationMethod as AllocMethod, COST_PAYERS, allocateCost } from './allocation';
 import { addDays, nextCodes, purchasingWrite, vnDay } from './purchasing-db';
 
 export const QC_RESULTS = ['PASS', 'PARTIAL', 'FAIL'] as const;
@@ -34,6 +35,19 @@ export interface LineInput {
   invoice_price_per_kg?: number | null;
   invoice_price_per_unit?: number | null;
   expiry_date?: string | null;
+}
+export interface CostInput {
+  version: number;
+  type_code: string;
+  amount: number;
+  method?: AllocMethod;
+  payer?: (typeof COST_PAYERS)[number];
+  note?: string | null;
+  manual_shares?: { line_id: string; amount: number }[];
+}
+export interface ManualAllocation {
+  entry_id: string;
+  shares: { line_id: string; amount: number }[];
 }
 export interface ReceiptCreate {
   supplier_id: string;
@@ -71,6 +85,7 @@ const RECEIPT_INCLUDE = {
   supplier: { select: { id: true, code: true, name: true } },
   location: { select: { id: true, code: true, name: true, storeId: true, warehouseId: true } },
   creator: { select: { id: true, email: true, staff: { select: { fullName: true } } } },
+  costs: { orderBy: { id: 'asc' }, include: { type: { select: { name: true } } } },
   lines: {
     orderBy: { lineNo: 'asc' },
     include: {
@@ -377,8 +392,9 @@ export class ReceiptsService {
    * Hoàn thành: mỗi dòng đạt (đạt hết / đạt một phần) tạo 1 lô mã `B{yyMMdd}-{số}` với lượng nhận = tịnh − loại ra, 3 mốc
    * ngày (§21.3.7) và ghi `PURCHASE_IN` vào vị trí nhận. Dòng "không đạt" không tạo lô (trả toàn bộ cho nhà cung cấp).
    */
-  async complete(id: string, version: number) {
+  async complete(id: string, version: number, manual: ManualAllocation[] = []) {
     const before = await this.lockDraft(id, version);
+    if (manual.length) this.assertPriceWrite();
     if (!before.lines.length) throw invalid('Phiếu chưa có dòng hàng');
     const p = this.principal();
     // kiểm lại (phiếu tạm có thể nằm vài ngày): nhà cung cấp, vị trí, mặt hàng chưa lưu trữ — khóa FOR SHARE (chặn lưu trữ
@@ -442,6 +458,30 @@ export class ReceiptsService {
           expiry && s.stop_app_days_before_expiry != null ? addDays(expiry, -s.stop_app_days_before_expiry) : null,
       };
     });
+    // chi phí nhập ghi lúc phiếu tạm ⇒ phân bổ vào các lô mới (§21.3.5), cộng vào giá vốn nhập
+    const entries = await this.tx.landedCostEntry.findMany({
+      where: { receiptId: id, allocatedAt: null },
+      orderBy: { id: 'asc' },
+    });
+    for (const m of manual)
+      if (!entries.some((x) => x.id === m.entry_id))
+        throw invalid('Khoản chi phí chỉ định tay không thuộc phiếu', { entry_id: m.entry_id });
+    const targets: AllocTarget[] = batches.map((b) => ({
+      batchId: b.id,
+      lineId: b.line.id,
+      grams: b.batchG,
+      containers: b.line.containers,
+      value: b.amount,
+    }));
+    const allocs: { entryId: string; batchId: string; amount: bigint }[] = [];
+    const landed = new Map<string, bigint>();
+    for (const x of entries) {
+      const share = allocateCost(x.amount, x.method, targets, manual.find((m) => m.entry_id === x.id)?.shares);
+      for (const [batchId, amount] of share) {
+        allocs.push({ entryId: x.id, batchId, amount });
+        landed.set(batchId, (landed.get(batchId) ?? 0n) + amount);
+      }
+    }
     for (const b of batches) {
       await this.tx.inventoryBatch.create({
         data: {
@@ -460,10 +500,17 @@ export class ReceiptsService {
           qtyInG: BigInt(b.batchG),
           qtyInUnits: b.batchUnits,
           invoiceAmount: b.amount,
+          landedExtraAmount: landed.get(b.id) ?? 0n,
           status: b.amount == null ? 'PENDING_COST' : 'ACTIVE',
         },
       });
     }
+    if (allocs.length) await this.tx.landedCostAllocation.createMany({ data: allocs });
+    if (entries.length)
+      await this.tx.landedCostEntry.updateMany({
+        where: { id: { in: entries.map((x) => x.id) } },
+        data: { allocatedAt: new Date() }, // trigger đặt giờ máy chủ
+      });
     // phát sinh theo (vị trí, lô) tăng dần — thứ tự khóa số dư (ERD §6.2); cùng một vị trí ⇒ theo mã lô
     // (today: ngày làm việc đã tính ở trên)
     for (const b of [...batches].sort((x, y) => (x.id < y.id ? -1 : 1))) {
@@ -478,7 +525,8 @@ export class ReceiptsService {
             movementType: 'PURCHASE_IN',
             qtyG: BigInt(b.qtyG),
             qtyUnits: b.qtyUnits,
-            costAmount: b.amount,
+            // giá vốn nhập = tiền hàng + chi phí nhập phân bổ; lô chờ giá ⇒ NULL (nhập giá sau ⇒ COST_ADJUST)
+            costAmount: b.amount == null ? null : b.amount + (landed.get(b.id) ?? 0n),
             sourceType: 'goods_receipt',
             sourceId: id,
             sourceLineId: b.line.id,
@@ -578,14 +626,133 @@ export class ReceiptsService {
     return this.wire(r);
   }
 
+  // ───────────────────────────── chi phí nhập (§5.4, §21.3.5) ─────────────────────────────
+
+  /**
+   * Thêm khoản chi phí nhập. Phiếu tạm: chỉ ghi khoản, phân bổ khi hoàn thành. Phiếu đã hoàn thành (chi phí đến muộn —
+   * hóa đơn xe về sau): phân bổ ngay vào các lô của phiếu, cộng chi phí lô và ghi `COST_ADJUST` (nguồn
+   * `landed_cost_entry`) cho lô đã có giá — phần lô đã bán vào giá vốn ngày ghi nhận (báo cáo CP10). Lô chờ giá chỉ cộng
+   * chi phí lô; khi nhập giá sẽ ghi một lần cả tiền hàng + chi phí. Khóa: phiếu → các lô (id tăng dần).
+   */
+  async addCost(id: string, b: CostInput) {
+    const p = this.principal();
+    const before = await this.lockReceipt(id, 'purchase_price:write');
+    if (before.version !== b.version) throw versionConflict(before.version);
+    if (before.status === 'CANCELLED')
+      throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu đã hủy không thêm chi phí được', { status: before.status });
+    const type = await this.tx.landedCostType.findUnique({ where: { code: b.type_code } });
+    if (!type || type.archivedAt) throw invalid('Không tìm thấy loại chi phí nhập', { field: 'type_code' });
+    const method = b.method ?? type.defaultMethod;
+    if (before.status === 'DRAFT' && b.manual_shares?.length)
+      throw invalid('Phiếu tạm: số tiền chỉ định tay ghi khi hoàn thành phiếu', { field: 'manual_shares' });
+    const entryId = uuidv7();
+    await this.tx.landedCostEntry.create({
+      data: {
+        id: entryId,
+        receiptId: id,
+        typeCode: type.code,
+        amount: BigInt(b.amount),
+        method,
+        payer: b.payer ?? type.defaultPayer,
+        note: b.note ?? null,
+        createdBy: p.userId,
+      },
+    });
+    let late: { code: string; amount: string }[] = [];
+    if (before.status === 'COMPLETED') {
+      const batchLines = before.lines.filter((l) => l.batch);
+      const batchIds = batchLines.map((l) => (l.batch as { id: string }).id).sort();
+      const locked = await this.tx.$queryRaw<
+        { id: string; code: string; qty_in_g: bigint; invoice_amount: bigint | null }[]
+      >`SELECT id::text, code, qty_in_g, invoice_amount FROM core.inventory_batches
+         WHERE id = ANY(${batchIds}::uuid[]) ORDER BY id FOR UPDATE`;
+      const byId = new Map(locked.map((x) => [x.id, x]));
+      const targets: AllocTarget[] = batchLines.map((l) => {
+        const bt = byId.get((l.batch as { id: string }).id);
+        return {
+          batchId: (l.batch as { id: string }).id,
+          lineId: l.id,
+          grams: Number(bt?.qty_in_g ?? 0),
+          containers: l.containers,
+          value: bt?.invoice_amount ?? null,
+        };
+      });
+      const share = allocateCost(BigInt(b.amount), method, targets, b.manual_shares);
+      const rows = [...share].filter(([, a]) => a > 0n);
+      await this.tx.landedCostAllocation.createMany({
+        data: [...share].map(([batchId, amount]) => ({ entryId, batchId, amount })),
+      });
+      for (const [batchId, amount] of rows)
+        await this.tx.inventoryBatch.update({
+          where: { id: batchId },
+          data: { landedExtraAmount: { increment: amount }, version: { increment: 1 } },
+        });
+      await this.tx.landedCostEntry.update({ where: { id: entryId }, data: { allocatedAt: new Date() } });
+      const today = new Date(vnDay());
+      for (const [batchId, amount] of rows.sort(([x], [y]) => (x < y ? -1 : 1))) {
+        const bt = byId.get(batchId);
+        if (bt?.invoice_amount == null) continue; // lô chờ giá: ghi khi nhập giá
+        const line = batchLines.find((l) => l.batch?.id === batchId);
+        await this.tx.stockMovement.create({
+          data: {
+            id: uuidv7(),
+            businessDate: today,
+            locationId: before.locationId,
+            batchId,
+            skuId: line?.skuId as string,
+            movementType: 'COST_ADJUST',
+            qtyG: 0n,
+            qtyUnits: 0,
+            costAmount: amount,
+            sourceType: 'landed_cost_entry',
+            sourceId: entryId,
+            sourceLineId: line?.id ?? null,
+            reasonCode: 'LATE_LANDED_COST',
+            createdBy: p.userId,
+          },
+        });
+      }
+      late = rows.map(([batchId, amount]) => ({ code: byId.get(batchId)?.code ?? batchId, amount: amount.toString() }));
+    }
+    // phiếu đã hoàn thành không đổi (document_guard) — chỉ phiếu tạm tăng phiên bản
+    if (before.status === 'DRAFT') await this.bump(id);
+    const r = await this.load(id);
+    await this.ao.recordAudit({
+      action: before.status === 'DRAFT' ? 'goods_receipt.cost_add' : 'goods_receipt.cost_add_late',
+      resourceType: 'goods_receipt',
+      resourceId: id,
+      after: { entry_id: entryId, type_code: type.code, amount: b.amount, method, allocations: late },
+    });
+    return this.wire(r);
+  }
+
+  async removeCost(id: string, entryId: string, version: number) {
+    const before = await this.lockReceipt(id, 'purchase_price:write');
+    if (before.status !== 'DRAFT')
+      throw new AppError('INVALID_STATE_TRANSITION', 'Chỉ xóa chi phí của phiếu tạm', { status: before.status });
+    if (before.version !== version) throw versionConflict(before.version);
+    const x = before.costs.find((c) => c.id === entryId);
+    if (!x) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy khoản chi phí');
+    await this.tx.landedCostEntry.delete({ where: { id: entryId } });
+    await this.bump(id);
+    const r = await this.load(id);
+    await this.ao.recordAudit({
+      action: 'goods_receipt.cost_remove',
+      resourceType: 'goods_receipt',
+      resourceId: id,
+      before: { entry_id: entryId, type_code: x.typeCode, amount: x.amount.toString() },
+    });
+    return this.wire(r);
+  }
+
   // ───────────────────────────── nội bộ ─────────────────────────────
 
-  private async lockReceipt(id: string) {
+  private async lockReceipt(id: string, permission = 'receipt:create') {
     const locked = await this.tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM core.goods_receipts WHERE id = ${id}::uuid FOR UPDATE`;
     if (!locked.length) throw notFound();
     const r = await this.load(id);
-    if (!(await this.scope.hasLocation('receipt:create', r.location))) throw notFound();
+    if (!(await this.scope.hasLocation(permission, r.location))) throw notFound();
     return r;
   }
 
@@ -733,7 +900,7 @@ export class ReceiptsService {
   }
 
   /** Vị trí người gọi được xem: 'ALL' hoặc danh sách id */
-  private async locationFilter(permission: string): Promise<'ALL' | string[]> {
+  async locationFilter(permission: string): Promise<'ALL' | string[]> {
     const [stores, whs] = await Promise.all([this.scope.stores(permission), this.scope.warehouses(permission)]);
     if (stores === 'ALL' && whs === 'ALL') return 'ALL';
     const or: Prisma.LocationWhereInput[] = [];
@@ -786,6 +953,18 @@ export class ReceiptsService {
       cancelled_by: r.cancelledBy,
       cancel_reason: r.cancelReason,
       can_see_price: seePrice,
+      costs: seePrice
+        ? r.costs.map((c) => ({
+            id: c.id,
+            type_code: c.typeCode,
+            type_name: c.type.name,
+            amount: Number(c.amount),
+            method: c.method,
+            payer: c.payer,
+            note: c.note,
+            allocated_at: c.allocatedAt,
+          }))
+        : [],
       lines: r.lines.map((l) => {
         const base = baseOf(l.sku.saleUnitType);
         const a = accepted(l, base);

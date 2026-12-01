@@ -531,6 +531,25 @@ describe('0012_purchasing_ledger', () => {
     );
   });
 
+  it('khóa số dư cho hủy chứng từ: app_rw gọi được hàm khóa (giữ khóa tới hết transaction), không gọi được hàm ghi số dư', async () => {
+    const b = await batch();
+    await move(app, { batch: b, g: 100 });
+    const c = new Client({ connectionString: db.roleUrl('app_rw') });
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT core.lock_stock_balances($1::uuid[])`, [[b]]);
+      // phiên khác (chủ sở hữu) không lấy được khóa dòng số dư khi phiên trên chưa kết thúc
+      await expect(
+        db.q(`SELECT 1 FROM core.stock_balances WHERE batch_id = $1 FOR UPDATE NOWAIT`, [b]),
+      ).rejects.toThrow(/could not obtain lock/);
+      await c.query('ROLLBACK');
+    } finally {
+      await c.end();
+    }
+    await expect(app(`SELECT core.stock_balances_apply()`)).rejects.toThrow();
+  });
+
   it('mã chứng từ / lô đúng mẫu; mốc ngày lô không vượt hạn dùng', async () => {
     await expect(
       app(

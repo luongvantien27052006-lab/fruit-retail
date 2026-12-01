@@ -5,7 +5,7 @@ import type { Principal } from './access';
 import type { Tx } from './audit-outbox.service';
 import { AppError } from './errors';
 import type { RequestStore } from './request-context';
-import { storeScope } from './store-scope';
+import { storeScope, warehouseScope } from './store-scope';
 
 export type StoreScope = 'ALL' | ReadonlySet<string>;
 
@@ -53,6 +53,30 @@ export class ScopeService {
   /** Ngoài phạm vi ⇒ lỗi do người gọi chọn (mặc định 404 — không lộ tài nguyên của cửa hàng khác tồn tại) */
   async assertStore(permission: string, storeId: string, err: () => AppError = notFound): Promise<void> {
     if (!(await this.has(permission, storeId))) throw err();
+  }
+
+  /** Phạm vi kho tổng theo mã quyền. Máy POS đặt ở cửa hàng ⇒ không thao tác kho tổng. */
+  async warehouses(permission: string): Promise<StoreScope> {
+    const p = this.principal();
+    if (p.posStoreId) return new Set();
+    const key = `wh:${permission}`;
+    const cache = this.cls.get('scopeCache') ?? new Map<string, StoreScope>();
+    const hit = cache.get(key);
+    if (hit) return hit;
+    const s: StoreScope = p.permissions.has(permission)
+      ? await warehouseScope(this.txHost.tx, p.userId, permission)
+      : new Set();
+    cache.set(key, s);
+    this.cls.set('scopeCache', cache);
+    return s;
+  }
+
+  /** Vị trí (thuộc cửa hàng hoặc kho tổng) nằm trong phạm vi của mã quyền. */
+  async hasLocation(permission: string, loc: { storeId: string | null; warehouseId: string | null }): Promise<boolean> {
+    if (loc.storeId) return this.has(permission, loc.storeId);
+    if (!loc.warehouseId) return false;
+    const s = await this.warehouses(permission);
+    return s === 'ALL' || s.has(loc.warehouseId);
   }
 
   /** Mọi phạm vi ALL (Master hoặc vai trò toàn chuỗi) — dùng cho đối tượng không thuộc cửa hàng (kho, cấu hình). */

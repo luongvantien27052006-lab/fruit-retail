@@ -1,0 +1,339 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { vnDay } from '../src/purchasing/purchasing-db';
+import { invoiceAmount } from '../src/purchasing/receipts.service';
+import { type AdminEnv, type Client, startAdminEnv } from './helpers/admin-env';
+import { schemaErrors } from './helpers/contract';
+
+// CP05 lát 2 — API phiếu nhận hàng nhà cung cấp trên PostgreSQL + Redis THẬT. Cổng: T27 (nhận ⇒ tồn +14.620 gam), T29
+// (không hủy phiếu khi lô đã xuất tiếp), quyền giá nhập, phạm vi vị trí, vòng đời phiếu tạm / hoàn thành / hủy.
+type Body = Record<string, unknown> & { id: string; version: number; status: string; lines: Line[] };
+type Line = Record<string, unknown> & { id: string; batch: { id: string; code: string; status: string } | null };
+
+describe('API phiếu nhận hàng (CP05 lát 2)', () => {
+  let e: AdminEnv;
+  let supplierId: string;
+  let whLoc: string;
+  let crateId: string; // thùng "5 kg", bì 200 gam
+  let grape: string; // bán cân, hạn 10 ngày, cảnh báo trước 3, ngừng app trước 2
+  let pineapple: string; // bán theo quả giá cố định (hàng đếm)
+  let boxUnit: string; // đơn vị mua "thùng" của nho
+  const err = (r: { status: number; body: { code?: string } }) => [r.status, r.body.code];
+  const ymd = () => vnDay().slice(2).replaceAll('-', '');
+
+  beforeAll(async () => {
+    e = await startAdminEnv();
+    const q = e.db.q;
+    supplierId = randomUUID();
+    await q(`INSERT INTO core.suppliers (id, code, name, type) VALUES ($1, $2, 'Vườn nho Ninh Thuận', 'FARM')`, [
+      supplierId,
+      `N${e.hex()}`,
+    ]);
+    const wh = randomUUID();
+    await q(`INSERT INTO core.warehouses (id, code, name) VALUES ($1, $2, 'Kho tổng')`, [wh, `K${e.hex()}`]);
+    whLoc = randomUUID();
+    await q(
+      `INSERT INTO core.locations (id, warehouse_id, type, code, name) VALUES ($1, $2, 'COLD_ROOM', 'LANH', 'Kho lạnh')`,
+      [whLoc, wh],
+    );
+    crateId = randomUUID();
+    await q(`INSERT INTO core.container_types (id, code, name, tare_g) VALUES ($1, $2, 'Thùng 5 kg', 200)`, [
+      crateId,
+      `T${e.hex()}`,
+    ]);
+    const cat = randomUUID();
+    await q(`INSERT INTO core.categories (id, name) VALUES ($1, $2)`, [cat, `DM ${e.hex()}`]);
+    const prod = randomUUID();
+    await q(`INSERT INTO core.products (id, category_id, name) VALUES ($1, $2, 'Nho')`, [prod, cat]);
+    grape = randomUUID();
+    await q(
+      `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type, shelf_life_days, alert_days_before_expiry,
+         stop_app_days_before_expiry) VALUES ($1, $2, $3, 'Nho xanh', 'WEIGHT', 10, 3, 2)`,
+      [grape, prod, `G-${e.hex()}`],
+    );
+    pineapple = randomUUID();
+    await q(
+      `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type) VALUES ($1, $2, $3, 'Dứa', 'PIECE_FIXED')`,
+      [pineapple, prod, `D-${e.hex()}`],
+    );
+    boxUnit = randomUUID();
+    await q(
+      `INSERT INTO core.sku_units (id, sku_id, unit_code, name, factor_g, is_variable, for_purchase)
+       VALUES ($1, $2, 'BOX', 'Thùng', 5000, false, true)`,
+      [boxUnit, grape],
+    );
+  }, 300_000);
+  afterAll(async () => {
+    await e?.close();
+  });
+
+  const crateLine = (extra: Record<string, unknown> = {}) => ({
+    sku_id: grape,
+    container_type_id: crateId,
+    containers: 3,
+    gross_g: 15220,
+    ...extra,
+  });
+  const create = async (c: Client, body: Record<string, unknown>) => {
+    const r = await c.post('/admin/receipts', { supplier_id: supplierId, location_id: whLoc, ...body });
+    return r as { status: number; body: Body & { code?: string } };
+  };
+  const balance = async (batchId: string) =>
+    (
+      await e.db.q(
+        `SELECT location_id, on_hand_g::int AS g, on_hand_units AS u FROM core.stock_balances WHERE batch_id = $1`,
+        [batchId],
+      )
+    )[0];
+
+  it('T27: 3 thùng "5 kg" cân cả bì 15,22 kg ⇒ tịnh 14,62 kg ⇒ hoàn thành tạo lô, tồn +14.620 gam, giá vốn theo giá/kg', async () => {
+    const r = await create(e.master, { invoice_ref: 'HD-001', lines: [crateLine({ invoice_price_per_kg: 50000 })] });
+    expect(r.status).toBe(201);
+    expect(schemaErrors('Receipt', r.body)).toEqual([]);
+    expect(r.body.code).toMatch(new RegExp(`^PN${ymd()}-\\d+$`));
+    expect(r.body.status).toBe('DRAFT');
+    const l = r.body.lines[0] as Line;
+    expect([l['container_tare_g'], l['net_g'], l['accepted_g'], l['invoice_amount']]).toEqual([
+      200, 14620, 14620, 731000,
+    ]);
+    // phiếu tạm chưa ghi kho
+    expect(await e.db.q(`SELECT 1 FROM core.inventory_batches WHERE receipt_line_id = $1`, [l.id])).toHaveLength(0);
+
+    const done = await e.master.post(`/admin/receipts/${r.body.id}/complete`, { version: r.body.version });
+    expect(done.status).toBe(200);
+    expect(schemaErrors('Receipt', done.body)).toEqual([]);
+    const b = (done.body as Body).lines[0]?.batch;
+    expect(b?.code).toMatch(new RegExp(`^B${ymd()}-\\d+$`));
+    expect(b?.status).toBe('ACTIVE');
+    expect(await balance(b?.id as string)).toEqual({ location_id: whLoc, g: 14620, u: 0 });
+    const [batch] = await e.db.q(
+      `SELECT invoice_amount::int AS amount, qty_in_g::int AS g, expiry_date::text AS exp, alert_date::text AS alert,
+              stop_sell_app_date::text AS stop, supplier_id FROM core.inventory_batches WHERE id = $1`,
+      [b?.id],
+    );
+    const exp = new Date(`${vnDay()}T00:00:00Z`);
+    const plus = (n: number) => new Date(exp.getTime() + n * 86_400_000).toISOString().slice(0, 10);
+    expect(batch).toEqual({
+      amount: 731000,
+      g: 14620,
+      exp: plus(10),
+      alert: plus(7),
+      stop: plus(8),
+      supplier_id: supplierId,
+    });
+    const mv = await e.db.q(
+      `SELECT movement_type, qty_g::int AS g, cost_amount::int AS cost, source_type FROM core.stock_movements WHERE batch_id = $1`,
+      [b?.id],
+    );
+    expect(mv).toEqual([{ movement_type: 'PURCHASE_IN', g: 14620, cost: 731000, source_type: 'goods_receipt' }]);
+    // đã hoàn thành ⇒ không sửa, không hoàn thành lại
+    const again = await e.master.post(`/admin/receipts/${r.body.id}/complete`, {
+      version: (done.body as Body).version,
+    });
+    expect(err(again)).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    const patch = await e.master.patch(`/admin/receipts/${r.body.id}`, {
+      version: (done.body as Body).version,
+      note: 'x',
+    });
+    expect(err(patch)).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    const audit = await e.db.q(`SELECT action, after FROM audit.logs WHERE resource_id = $1 ORDER BY at, id`, [
+      r.body.id,
+    ]);
+    expect(audit.map((a) => a['action'])).toEqual(['goods_receipt.create', 'goods_receipt.complete']);
+    expect(JSON.stringify(audit)).not.toContain('50000'); // nhật ký không chứa giá nhập
+  });
+
+  it('kiểm hàng: đạt một phần ⇒ lô = tịnh − loại ra; không đạt ⇒ không tạo lô; hàng đếm tồn theo số quả; giá theo thùng', async () => {
+    const r = await create(e.master, {
+      lines: [
+        crateLine({
+          qc_result: 'PARTIAL',
+          rejected_g: 620,
+          reject_reason: 'dập',
+          invoice_price_per_unit: 200000,
+          sku_unit_id: boxUnit,
+        }),
+        crateLine({ qc_result: 'FAIL', reject_reason: 'úng' }),
+        {
+          sku_id: pineapple,
+          gross_g: 12000,
+          units: 10,
+          qc_result: 'PARTIAL',
+          rejected_units: 2,
+          invoice_price_per_kg: 10000,
+        },
+      ],
+    });
+    expect(r.status).toBe(201);
+    const done = await e.master.post(`/admin/receipts/${r.body.id}/complete`, { version: r.body.version });
+    expect(done.status).toBe(200);
+    const [partial, fail, count] = (done.body as Body).lines as [Line, Line, Line];
+    expect(fail.batch).toBeNull();
+    expect(fail['accepted_g']).toBe(0);
+    expect(await balance(partial.batch?.id as string)).toMatchObject({ g: 14000, u: 0 });
+    // 200.000 đ/thùng × 3 thùng × 14.000 / 14.620 = 574.555,4 ⇒ 574.555
+    expect(partial['invoice_amount']).toBe(574555);
+    // hàng đếm: tồn theo số quả (8), lô vẫn ghi khối lượng nhận
+    expect(await balance(count.batch?.id as string)).toMatchObject({ g: 0, u: 8 });
+    const [cb] = await e.db.q(
+      `SELECT qty_in_g::int AS g, qty_in_units AS u FROM core.inventory_batches WHERE id = $1`,
+      [count.batch?.id],
+    );
+    expect(cb).toEqual({ g: 12000, u: 8 });
+  });
+
+  it('tính tiền hàng: làm tròn nửa lên tới đồng', () => {
+    const base = { containers: 0, qcResult: 'PASS', invoicePricePerUnit: null, rejectedG: 0 };
+    expect(invoiceAmount({ ...base, netG: 1, invoicePricePerKg: 500n })).toBe(1n); // 0,5 ⇒ 1
+    expect(invoiceAmount({ ...base, netG: 1, invoicePricePerKg: 499n })).toBe(0n);
+    expect(invoiceAmount({ ...base, netG: 1000, invoicePricePerKg: null })).toBeNull();
+  });
+
+  it('phiếu tạm: sửa dòng / thêm / xóa theo phiên bản; tịnh âm, loại ra quá tịnh, hàng đếm thiếu số quả bị từ chối', async () => {
+    const r = await create(e.master, { lines: [crateLine()] });
+    let v = r.body.version;
+    const add = await e.master.post(`/admin/receipts/${r.body.id}/lines`, {
+      version: v,
+      line: crateLine({ containers: 1, gross_g: 5100 }),
+    });
+    expect(add.status).toBe(200);
+    v = (add.body as Body).version;
+    const stale = await e.master.post(`/admin/receipts/${r.body.id}/lines`, { version: v - 1, line: crateLine() });
+    expect(err(stale)).toEqual([409, 'VERSION_CONFLICT']);
+    const second = (add.body as Body).lines[1] as Line;
+    expect(second['net_g']).toBe(4900);
+    const upd = await e.master.patch(`/admin/receipts/${r.body.id}/lines/${second.id}`, {
+      version: v,
+      line: { gross_g: 5300, ripeness_stage: 3, brix_x10: [165, 170] },
+    });
+    expect(upd.status).toBe(200);
+    expect(((upd.body as Body).lines[1] as Line)['net_g']).toBe(5100);
+    v = (upd.body as Body).version;
+    for (const bad of [
+      { gross_g: 100 }, // tịnh âm
+      { qc_result: 'PARTIAL', rejected_g: 999_999 },
+      { qc_result: 'PARTIAL' }, // đạt một phần mà không ghi loại ra
+    ]) {
+      const x = await e.master.patch(`/admin/receipts/${r.body.id}/lines/${second.id}`, { version: v, line: bad });
+      expect(err(x)).toEqual([400, 'INVALID_REQUEST']);
+    }
+    const noUnits = await e.master.post(`/admin/receipts/${r.body.id}/lines`, {
+      version: v,
+      line: { sku_id: pineapple, gross_g: 1000 },
+    });
+    expect(err(noUnits)).toEqual([400, 'INVALID_REQUEST']);
+    const del = await e.master.delete(`/admin/receipts/${r.body.id}/lines/${second.id}?version=${v}`);
+    expect(del.status).toBe(200);
+    expect((del.body as Body).lines).toHaveLength(1);
+    // xóa phiếu tạm (người tạo)
+    const rm = await e.master.delete(`/admin/receipts/${r.body.id}`);
+    expect(rm.status).toBe(200);
+    expect((await e.master.get(`/admin/receipts/${r.body.id}`)).status).toBe(404);
+    // phiếu rỗng không hoàn thành được
+    const empty = await create(e.master, {});
+    const c = await e.master.post(`/admin/receipts/${empty.body.id}/complete`, { version: empty.body.version });
+    expect(err(c)).toEqual([400, 'INVALID_REQUEST']);
+  });
+
+  it('quyền giá nhập + phạm vi: người không có quyền giá không nhập / không xem giá; lô chờ giá; không nhận vào kho ngoài phạm vi', async () => {
+    const sm = await e.storeManager({ grants: ['receipt:create'] });
+    const shelf = randomUUID();
+    await e.db.q(
+      `INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'STORAGE', 'KHO', 'Kho cửa hàng')`,
+      [shelf, sm.storeId],
+    );
+    // kho tổng ngoài phạm vi (máy POS của cửa hàng)
+    expect(err(await create(sm, { lines: [crateLine()] }))).toEqual([400, 'INVALID_REQUEST']);
+    const priced = await create(sm, { location_id: shelf, lines: [crateLine({ invoice_price_per_kg: 1 })] });
+    expect(err(priced)).toEqual([403, 'ACTION_FORBIDDEN']);
+    const r = await create(sm, { location_id: shelf, lines: [crateLine()] });
+    expect(r.status).toBe(201);
+    expect(r.body['can_see_price']).toBe(false);
+    expect(r.body.lines[0]).not.toHaveProperty('invoice_price_per_kg');
+    const done = await sm.post(`/admin/receipts/${r.body.id}/complete`, { version: r.body.version });
+    expect(done.status).toBe(200);
+    expect((done.body as Body).lines[0]?.batch?.status).toBe('PENDING_COST');
+    // Master xem được phiếu; người khác cửa hàng không thấy
+    expect((await e.master.get(`/admin/receipts/${r.body.id}`)).status).toBe(200);
+    const other = await e.storeManager({ grants: ['receipt:create'] });
+    expect((await other.get(`/admin/receipts/${r.body.id}`)).status).toBe(404);
+    const list = await other.get('/admin/receipts');
+    expect(list.status).toBe(200);
+    expect(schemaErrors('ReceiptList', list.body)).toEqual([]);
+    expect((list.body as { items: { id: string }[] }).items.map((x) => x.id)).not.toContain(r.body.id);
+    // người khác không xóa được phiếu tạm của mình
+    const draft = await create(e.master, { location_id: shelf });
+    expect(err(await sm.delete(`/admin/receipts/${draft.body.id}`))).toEqual([403, 'ACTION_FORBIDDEN']);
+    // hủy phiếu chỉ Master
+    expect((await sm.post(`/admin/receipts/${r.body.id}/cancel`, { version: 0, reason: 'nhầm' })).status).toBe(403);
+  });
+
+  it('T29: không hủy phiếu khi lô đã xuất tiếp; hủy được khi chưa ⇒ bút toán đảo, tồn về 0, lô hết hàng', async () => {
+    const mk = async () => {
+      const r = await create(e.master, { lines: [crateLine({ invoice_price_per_kg: 40000 })] });
+      const d = await e.master.post(`/admin/receipts/${r.body.id}/complete`, { version: r.body.version });
+      expect(d.status).toBe(200);
+      return d.body as Body;
+    };
+    const sold = await mk();
+    const batch = sold.lines[0]?.batch?.id as string;
+    // xuất tiếp (bán sỉ 1 kg) — luồng bán chưa có API ⇒ ghi thẳng sổ kho
+    await e.db.q(
+      `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, cost_amount,
+         source_type, source_id, created_by)
+       VALUES ($1, current_date, $2, $3, $4, 'SALE_WHOLESALE', -1000, -40000, 'wholesale_order', $5, $6)`,
+      [randomUUID(), whLoc, batch, grape, randomUUID(), e.masterId],
+    );
+    const blocked = await e.master.post(`/admin/receipts/${sold.id}/cancel`, {
+      version: sold.version,
+      reason: 'Nhập nhầm',
+    });
+    expect(err(blocked)).toEqual([422, 'DOCUMENT_HAS_DOWNSTREAM']);
+    expect(await balance(batch)).toMatchObject({ g: 13620 });
+
+    const ok = await mk();
+    const b2 = ok.lines[0]?.batch?.id as string;
+    const shortReason = await e.master.post(`/admin/receipts/${ok.id}/cancel`, { version: ok.version, reason: 'ab' });
+    expect(err(shortReason)).toEqual([400, 'INVALID_REQUEST']);
+    const c = await e.master.post(`/admin/receipts/${ok.id}/cancel`, {
+      version: ok.version,
+      reason: 'Nhập nhầm nhà cung cấp',
+    });
+    expect(c.status).toBe(200);
+    expect(schemaErrors('Receipt', c.body)).toEqual([]);
+    expect([(c.body as Body).status, (c.body as Body)['cancel_reason']]).toEqual([
+      'CANCELLED',
+      'Nhập nhầm nhà cung cấp',
+    ]);
+    expect(await balance(b2)).toMatchObject({ g: 0 });
+    const mv = await e.db.q(
+      `SELECT qty_g::int AS g, cost_amount::int AS cost, reversal_of_id IS NOT NULL AS rev
+         FROM core.stock_movements WHERE batch_id = $1 ORDER BY created_at, rev`,
+      [b2],
+    );
+    expect(mv).toEqual([
+      { g: 14620, cost: 584800, rev: false },
+      { g: -14620, cost: -584800, rev: true },
+    ]);
+    const [st] = await e.db.q(`SELECT status FROM core.inventory_batches WHERE id = $1`, [b2]);
+    expect(st).toEqual({ status: 'DEPLETED' });
+    // hủy rồi không hủy lại
+    const twice = await e.master.post(`/admin/receipts/${ok.id}/cancel`, {
+      version: (c.body as Body).version,
+      reason: 'lần hai',
+    });
+    expect(err(twice)).toEqual([409, 'INVALID_STATE_TRANSITION']);
+  });
+
+  it('danh sách: lọc trạng thái + trang sau', async () => {
+    const a = await create(e.master, {});
+    const b = await create(e.master, {});
+    const p1 = await e.master.get('/admin/receipts?status=DRAFT&limit=1');
+    expect(p1.status).toBe(200);
+    const body = p1.body as { items: { id: string; status: string }[]; next_after: string };
+    expect(body.items[0]?.id).toBe(b.body.id);
+    const p2 = await e.master.get(`/admin/receipts?status=DRAFT&limit=1&after=${body.next_after}`);
+    expect((p2.body as { items: { id: string }[] }).items[0]?.id).toBe(a.body.id);
+    expect(body.items.every((x) => x.status === 'DRAFT')).toBe(true);
+  });
+});

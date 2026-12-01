@@ -1,0 +1,156 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { z } from 'zod';
+import { MasterOnly, RequirePermission } from '../common/access';
+import { ZodPipe } from '../common/zod.pipe';
+import { optText, text, uuid } from '../org/org-fields';
+import { DOC_STATUSES, QC_RESULTS, ReceiptsService } from './receipts.service';
+
+const int = (min: number, max: number) => z.number().int().min(min).max(max);
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'ngày dạng YYYY-MM-DD');
+const price = int(1, 1_000_000_000).nullable().optional();
+const lineFields = {
+  sku_id: uuid,
+  sku_unit_id: uuid.nullable().optional(),
+  container_type_id: uuid.nullable().optional(),
+  containers: int(0, 100_000).optional(),
+  container_tare_g: int(0, 100_000).optional(),
+  gross_g: int(0, 100_000_000).optional(),
+  units: int(0, 10_000_000).nullable().optional(),
+  avg_piece_g: int(1, 100_000).nullable().optional(),
+  brix_x10: z.array(int(0, 400)).max(3).optional(),
+  ripeness_stage: int(1, 5).nullable().optional(),
+  qc_result: z.enum(QC_RESULTS).optional(),
+  rejected_g: int(0, 100_000_000).optional(),
+  rejected_units: int(0, 10_000_000).optional(),
+  reject_reason: optText(500),
+  invoice_price_per_kg: price,
+  invoice_price_per_unit: price,
+  expiry_date: isoDay.nullable().optional(),
+};
+const Line = z.object(lineFields).strict();
+const version = int(0, 2_000_000_000);
+const ReceiptCreate = z
+  .object({
+    supplier_id: uuid,
+    location_id: uuid,
+    received_at: z.string().datetime({ offset: true }).optional(),
+    invoice_ref: optText(64),
+    note: optText(2000),
+    lines: z.array(Line).max(500).optional(),
+  })
+  .strict();
+const ReceiptUpdate = z
+  .object({
+    version,
+    supplier_id: uuid.optional(),
+    location_id: uuid.optional(),
+    received_at: z.string().datetime({ offset: true }).optional(),
+    invoice_ref: optText(64),
+    note: optText(2000),
+  })
+  .strict()
+  .refine((b) => Object.keys(b).length > 1, 'cần ít nhất một trường cần sửa');
+const LineAdd = z.object({ version, line: Line }).strict();
+const LineUpdate = z
+  .object({ version, line: z.object(lineFields).partial().strict() })
+  .strict()
+  .refine((b) => Object.keys(b.line).length > 0, 'cần ít nhất một trường cần sửa');
+const VersionOnly = z.object({ version }).strict();
+const Cancel = z.object({ version, reason: text(500).pipe(z.string().min(3, 'lý do tối thiểu 3 ký tự')) }).strict();
+const ReceiptList = z
+  .object({
+    status: z.enum(DOC_STATUSES).optional(),
+    supplier_id: uuid.optional(),
+    location_id: uuid.optional(),
+    created_by: uuid.optional(),
+    from: z.string().datetime({ offset: true }).optional(),
+    to: z.string().datetime({ offset: true }).optional(),
+    q: text(64).optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    after: uuid.optional(),
+  })
+  .strict();
+
+/**
+ * /v1/admin/receipts — phiếu nhận hàng nhà cung cấp (CP05 lát 2, SPEC §5.3, §21.3.2). Dùng chung cho web quản lý và app
+ * nhân viên kho (NC-34). Hủy phiếu đã hoàn thành: chỉ Master (NC-36).
+ */
+@Controller('admin/receipts')
+export class ReceiptsController {
+  constructor(private readonly receipts: ReceiptsService) {}
+
+  @RequirePermission('receipt:read')
+  @Get()
+  list(@Query(new ZodPipe(ReceiptList)) q: z.infer<typeof ReceiptList>) {
+    return this.receipts.list(q);
+  }
+
+  @RequirePermission('receipt:create')
+  @Post()
+  create(@Body(new ZodPipe(ReceiptCreate)) b: z.infer<typeof ReceiptCreate>) {
+    return this.receipts.create(b);
+  }
+
+  @RequirePermission('receipt:read')
+  @Get(':id')
+  get(@Param('id', new ZodPipe(uuid)) id: string) {
+    return this.receipts.get(id);
+  }
+
+  @RequirePermission('receipt:create')
+  @Patch(':id')
+  update(
+    @Param('id', new ZodPipe(uuid)) id: string,
+    @Body(new ZodPipe(ReceiptUpdate)) b: z.infer<typeof ReceiptUpdate>,
+  ) {
+    return this.receipts.update(id, b);
+  }
+
+  @RequirePermission('receipt:create')
+  @Delete(':id')
+  remove(@Param('id', new ZodPipe(uuid)) id: string) {
+    return this.receipts.remove(id);
+  }
+
+  @RequirePermission('receipt:create')
+  @HttpCode(200)
+  @Post(':id/lines')
+  addLine(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(LineAdd)) b: z.infer<typeof LineAdd>) {
+    return this.receipts.addLine(id, b.version, b.line);
+  }
+
+  @RequirePermission('receipt:create')
+  @Patch(':id/lines/:line_id')
+  updateLine(
+    @Param('id', new ZodPipe(uuid)) id: string,
+    @Param('line_id', new ZodPipe(uuid)) lineId: string,
+    @Body(new ZodPipe(LineUpdate)) b: z.infer<typeof LineUpdate>,
+  ) {
+    return this.receipts.updateLine(id, lineId, b.version, b.line);
+  }
+
+  @RequirePermission('receipt:create')
+  @Delete(':id/lines/:line_id')
+  removeLine(
+    @Param('id', new ZodPipe(uuid)) id: string,
+    @Param('line_id', new ZodPipe(uuid)) lineId: string,
+    @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0) }).strict())) q: { version: number },
+  ) {
+    return this.receipts.removeLine(id, lineId, q.version);
+  }
+
+  @RequirePermission('receipt:create')
+  @HttpCode(200)
+  @Post(':id/complete')
+  complete(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(VersionOnly)) b: z.infer<typeof VersionOnly>) {
+    return this.receipts.complete(id, b.version);
+  }
+
+  @RequirePermission('receipt:create')
+  @MasterOnly()
+  @HttpCode(200)
+  @Post(':id/cancel')
+  cancel(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(Cancel)) b: z.infer<typeof Cancel>) {
+    return this.receipts.cancel(id, b.version, b.reason);
+  }
+}

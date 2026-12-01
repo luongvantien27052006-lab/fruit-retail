@@ -4278,6 +4278,478 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts:
+    get:
+      operationId: getAdminReceipts
+      tags: [inventory]
+      summary: 'Danh sách phiếu nhận hàng (lọc trạng thái, thời gian, người tạo)'
+      x-permission: 'receipt:read'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/DocumentStatus'
+        - name: supplier_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: location_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: created_by
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+            description: 'thời điểm nhận từ (gồm)'
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+            description: 'thời điểm nhận đến (không gồm)'
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            description: 'mã phiếu hoặc số hóa đơn chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceiptList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: postAdminReceipts
+      tags: [inventory]
+      summary: 'Tạo phiếu nhận hàng (phiếu tạm)'
+      x-permission: 'receipt:create'
+      x-conditional-permissions:
+        'có trường giá nhập (invoice_price_*)': 'purchase_price:write'
+      x-spec-ref: '§5.3'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCreateRequest'
+      responses:
+        '201':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminReceiptsId
+      tags: [inventory]
+      summary: 'Chi tiết phiếu nhận (giá nhập chỉ khi có quyền xem giá nhập)'
+      x-permission: 'receipt:read'
+      x-spec-ref: '§5.3'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: patchAdminReceiptsId
+      tags: [inventory]
+      summary: 'Sửa đầu phiếu tạm'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminReceiptsId
+      tags: [inventory]
+      summary: 'Xóa phiếu tạm (chỉ người tạo)'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/lines:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminReceiptsIdLines
+      tags: [inventory]
+      summary: 'Thêm dòng hàng vào phiếu tạm'
+      x-permission: 'receipt:create'
+      x-conditional-permissions:
+        'có trường giá nhập (invoice_price_*)': 'purchase_price:write'
+      x-spec-ref: '§5.3'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptLineAddRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/lines/{line_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: patchAdminReceiptsIdLinesLineId
+      tags: [inventory]
+      summary: 'Sửa dòng hàng của phiếu tạm'
+      x-permission: 'receipt:create'
+      x-conditional-permissions:
+        'có trường giá nhập (invoice_price_*)': 'purchase_price:write'
+      x-spec-ref: '§5.3'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptLineUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminReceiptsIdLinesLineId
+      tags: [inventory]
+      summary: 'Xóa dòng hàng của phiếu tạm'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§5.3'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/complete:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminReceiptsIdComplete
+      tags: [inventory]
+      summary: 'Hoàn thành phiếu nhận: tạo lô, ghi nhập kho'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminReceiptsIdCancel
+      tags: [inventory]
+      summary: 'Hủy phiếu nhận đã hoàn thành (bút toán đảo; chặn khi hàng đã xuất tiếp)'
+      x-permission: 'receipt:create'
+      x-master-only: true
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/suppliers:
     get:
       operationId: getAdminSuppliers
@@ -11418,6 +11890,520 @@ components:
           type: string
           format: uuid
         location_id:
+          type: [string, 'null']
+          format: uuid
+    DocumentStatus:
+      type: string
+      enum: [DRAFT, COMPLETED, CANCELLED]
+      description: 'Phiếu tạm / Hoàn thành / Đã hủy (§21.3.2)'
+    QcResult:
+      type: string
+      enum: [PASS, PARTIAL, FAIL]
+      description: 'Đạt hết / Đạt một phần / Không đạt (§5.3)'
+    ReceiptLineInput:
+      type: object
+      description: 'Dòng nhận hàng (§5.3).'
+      required: [sku_id]
+      additionalProperties: false
+      properties:
+        sku_id:
+          type: string
+          format: uuid
+        sku_unit_id:
+          type: [string, 'null']
+          format: uuid
+          description: 'đơn vị mua (thùng, sọt…)'
+        container_type_id:
+          type: [string, 'null']
+          format: uuid
+        containers:
+          type: integer
+          minimum: 0
+          maximum: 100000
+        container_tare_g:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          description: 'bì mỗi thùng (gam); bỏ trống + có loại thùng ⇒ bì chuẩn của loại thùng'
+        gross_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          description: 'cả bì (gam) — tịnh = cả bì − số thùng × bì do máy chủ tính'
+        units:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 10000000
+        avg_piece_g:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 100000
+        brix_x10:
+          type: array
+          maxItems: 3
+          items:
+            type: integer
+            minimum: 0
+            maximum: 400
+        ripeness_stage:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+        qc_result:
+          $ref: '#/components/schemas/QcResult'
+        rejected_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+        rejected_units:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+        reject_reason:
+          type: [string, 'null']
+          maxLength: 500
+        invoice_price_per_kg:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000000
+          description: 'đồng / kg — cần purchase_price:write'
+        invoice_price_per_unit:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000000
+          description: 'đồng / đơn vị mua — cần purchase_price:write; cần sku_unit_id + containers'
+        expiry_date:
+          type: [string, 'null']
+          format: date
+    ReceiptLinePatch:
+      type: object
+      description: 'Sửa dòng nhận — chỉ gửi trường cần đổi.'
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        sku_id:
+          type: string
+          format: uuid
+        sku_unit_id:
+          type: [string, 'null']
+          format: uuid
+          description: 'đơn vị mua (thùng, sọt…)'
+        container_type_id:
+          type: [string, 'null']
+          format: uuid
+        containers:
+          type: integer
+          minimum: 0
+          maximum: 100000
+        container_tare_g:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          description: 'bì mỗi thùng (gam); bỏ trống + có loại thùng ⇒ bì chuẩn của loại thùng'
+        gross_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          description: 'cả bì (gam) — tịnh = cả bì − số thùng × bì do máy chủ tính'
+        units:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 10000000
+        avg_piece_g:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 100000
+        brix_x10:
+          type: array
+          maxItems: 3
+          items:
+            type: integer
+            minimum: 0
+            maximum: 400
+        ripeness_stage:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 5
+        qc_result:
+          $ref: '#/components/schemas/QcResult'
+        rejected_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+        rejected_units:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+        reject_reason:
+          type: [string, 'null']
+          maxLength: 500
+        invoice_price_per_kg:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000000
+          description: 'đồng / kg — cần purchase_price:write'
+        invoice_price_per_unit:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000000
+          description: 'đồng / đơn vị mua — cần purchase_price:write; cần sku_unit_id + containers'
+        expiry_date:
+          type: [string, 'null']
+          format: date
+    ReceiptCreateRequest:
+      type: object
+      required: [supplier_id, location_id]
+      additionalProperties: false
+      properties:
+        supplier_id:
+          type: string
+          format: uuid
+        location_id:
+          type: string
+          format: uuid
+          description: 'vị trí nhận thuộc kho tổng hoặc cửa hàng, không phải vị trí đang vận chuyển'
+        received_at:
+          type: string
+          format: date-time
+        invoice_ref:
+          type: [string, 'null']
+          maxLength: 64
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+        lines:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/ReceiptLineInput'
+    ReceiptUpdateRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+        supplier_id:
+          type: string
+          format: uuid
+        location_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+        invoice_ref:
+          type: [string, 'null']
+          maxLength: 64
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+    ReceiptLineAddRequest:
+      type: object
+      required: [version, line]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+        line:
+          $ref: '#/components/schemas/ReceiptLineInput'
+    ReceiptLineUpdateRequest:
+      type: object
+      required: [version, line]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+        line:
+          $ref: '#/components/schemas/ReceiptLinePatch'
+    VersionRequest:
+      type: object
+      description: 'Thao tác theo phiên bản (chống ghi đè).'
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+    ReceiptCancelRequest:
+      type: object
+      required: [version, reason]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+    DeletedResult:
+      type: object
+      required: [id, deleted]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        deleted:
+          type: boolean
+    UserRef:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: [string, 'null']
+    ReceiptLine:
+      type: object
+      description: 'Dòng phiếu nhận. invoice_price_* và invoice_amount chỉ có khi người xem có purchase_price:read.'
+      required: [id, line_no, sku, sku_unit, container_type, containers, container_tare_g, gross_g, net_g, units, avg_piece_g, brix_x10, ripeness_stage, qc_result, rejected_g, rejected_units, reject_reason, accepted_g, accepted_units, has_price, expiry_date, batch]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        line_no:
+          type: integer
+        sku:
+          type: object
+          required: [id, sku_code, name, sale_unit_type]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            sku_code:
+              type: string
+            name:
+              type: string
+            sale_unit_type:
+              type: string
+        sku_unit:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [id, name]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                name:
+                  type: string
+        container_type:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [id, code, name]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                name:
+                  type: string
+        containers:
+          type: integer
+        container_tare_g:
+          type: integer
+        gross_g:
+          type: integer
+        net_g:
+          type: integer
+        units:
+          type: [integer, 'null']
+        avg_piece_g:
+          type: [integer, 'null']
+        brix_x10:
+          type: array
+          items:
+            type: integer
+        ripeness_stage:
+          type: [integer, 'null']
+        qc_result:
+          $ref: '#/components/schemas/QcResult'
+        rejected_g:
+          type: integer
+        rejected_units:
+          type: integer
+        reject_reason:
+          type: [string, 'null']
+        accepted_g:
+          type: integer
+          description: 'lượng nhận = tịnh − loại ra (không đạt ⇒ 0)'
+        accepted_units:
+          type: integer
+        has_price:
+          type: boolean
+        invoice_price_per_kg:
+          type: [integer, 'null']
+        invoice_price_per_unit:
+          type: [integer, 'null']
+        invoice_amount:
+          type: [integer, 'null']
+          description: 'tiền hàng tính trên phần nhận (đồng)'
+        expiry_date:
+          type: [string, 'null']
+          format: date
+        batch:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [id, code, status]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                status:
+                  type: string
+    Receipt:
+      type: object
+      description: 'Phiếu nhận hàng nhà cung cấp (§5.3, §21.3.2).'
+      required: [id, code, status, version, supplier, location, received_at, invoice_ref, note, created_by, created_at, completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason, can_see_price, lines]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          description: 'PN{yyMMdd}-{số}'
+        status:
+          $ref: '#/components/schemas/DocumentStatus'
+        version:
+          type: integer
+        supplier:
+          type: object
+          required: [id, code, name]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+        location:
+          type: object
+          required: [id, code, name]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+        received_at:
+          type: string
+          format: date-time
+        invoice_ref:
+          type: [string, 'null']
+        note:
+          type: [string, 'null']
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        completed_by:
+          type: [string, 'null']
+          format: uuid
+        cancelled_at:
+          type: [string, 'null']
+          format: date-time
+        cancelled_by:
+          type: [string, 'null']
+          format: uuid
+        cancel_reason:
+          type: [string, 'null']
+        can_see_price:
+          type: boolean
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReceiptLine'
+    ReceiptListItem:
+      type: object
+      required: [id, code, status, supplier, location, received_at, invoice_ref, line_count, created_by, created_at, completed_at, cancelled_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        status:
+          $ref: '#/components/schemas/DocumentStatus'
+        supplier:
+          type: object
+          required: [id, code, name]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+        location:
+          type: object
+          required: [id, code, name]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+        received_at:
+          type: string
+          format: date-time
+        invoice_ref:
+          type: [string, 'null']
+        line_count:
+          type: integer
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        cancelled_at:
+          type: [string, 'null']
+          format: date-time
+    ReceiptList:
+      type: object
+      required: [items, next_after]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReceiptListItem'
+        next_after:
           type: [string, 'null']
           format: uuid
     Supplier:

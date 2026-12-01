@@ -5,7 +5,21 @@ import type { Tx } from './audit-outbox.service';
  * ngược lại tập store_id từ các dòng phạm vi STORE còn hiệu lực. Bản tối thiểu cho lát 4 (thiết bị POS); lát 6 (RBAC)
  * dựng bộ kiểm phạm vi chung trên cùng dữ liệu này. Chỉ dùng API đọc của Prisma (route GET không có transaction).
  */
-export async function storeScope(tx: Tx['tx'], userId: string, permission: string): Promise<'ALL' | Set<string>> {
+export function storeScope(tx: Tx['tx'], userId: string, permission: string): Promise<'ALL' | Set<string>> {
+  return scopeOf(tx, userId, permission, 'STORE');
+}
+
+/** Phạm vi kho tổng của một mã quyền (CP05: nhân viên kho gán phạm vi WAREHOUSE) — cùng dữ liệu, khác loại phạm vi. */
+export function warehouseScope(tx: Tx['tx'], userId: string, permission: string): Promise<'ALL' | Set<string>> {
+  return scopeOf(tx, userId, permission, 'WAREHOUSE');
+}
+
+async function scopeOf(
+  tx: Tx['tx'],
+  userId: string,
+  permission: string,
+  type: 'STORE' | 'WAREHOUSE',
+): Promise<'ALL' | Set<string>> {
   const [assignments, grants] = await Promise.all([
     tx.userRoleAssignment.findMany({
       where: { userId, revokedAt: null },
@@ -29,5 +43,5 @@ export async function storeScope(tx: Tx['tx'], userId: string, permission: strin
     : new Set<string>();
   const scopes = [...assignments.filter((a) => withPerm.has(a.role)), ...grants];
   if (scopes.some((s) => s.scopeType === 'ALL')) return 'ALL';
-  return new Set(scopes.filter((s) => s.scopeType === 'STORE' && s.scopeId).map((s) => s.scopeId as string));
+  return new Set(scopes.filter((s) => s.scopeType === type && s.scopeId).map((s) => s.scopeId as string));
 }

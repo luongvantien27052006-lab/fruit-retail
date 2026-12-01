@@ -4851,6 +4851,447 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/supplier-returns:
+    get:
+      operationId: getAdminSupplierReturns
+      tags: [inventory]
+      summary: 'Danh sách phiếu trả nhà cung cấp'
+      x-permission: 'receipt:read'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/DocumentStatus'
+        - name: supplier_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 32
+            description: 'mã phiếu trả chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturnList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: postAdminSupplierReturns
+      tags: [inventory]
+      summary: 'Tạo phiếu trả nhà cung cấp (phiếu tạm)'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierReturnCreateRequest'
+      responses:
+        '201':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/supplier-returns/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminSupplierReturnsId
+      tags: [inventory]
+      summary: 'Chi tiết phiếu trả'
+      x-permission: 'receipt:read'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: patchAdminSupplierReturnsId
+      tags: [inventory]
+      summary: 'Sửa lý do phiếu trả tạm'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierReturnUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminSupplierReturnsId
+      tags: [inventory]
+      summary: 'Xóa phiếu trả tạm (chỉ người tạo)'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/supplier-returns/{id}/lines:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSupplierReturnsIdLines
+      tags: [inventory]
+      summary: 'Thêm lô vào phiếu trả tạm'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierReturnLineAddRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/supplier-returns/{id}/lines/{line_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: patchAdminSupplierReturnsIdLinesLineId
+      tags: [inventory]
+      summary: 'Sửa lượng trả / chi phí hoàn lại'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierReturnLineUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminSupplierReturnsIdLinesLineId
+      tags: [inventory]
+      summary: 'Xóa dòng phiếu trả tạm'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/supplier-returns/{id}/complete:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSupplierReturnsIdComplete
+      tags: [inventory]
+      summary: 'Hoàn thành phiếu trả: trừ tồn tại vị trí trả'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierReturnVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/supplier-returns/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSupplierReturnsIdCancel
+      tags: [inventory]
+      summary: 'Hủy phiếu trả đã hoàn thành (bút toán đảo)'
+      x-permission: 'receipt:create'
+      x-master-only: true
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP05
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/suppliers:
     get:
       operationId: getAdminSuppliers
@@ -9895,6 +10336,44 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/batch-labels:
+    post:
+      operationId: postAdminBatchLabels
+      tags: [inventory]
+      summary: 'Trang HTML in tem lô có mã QR (A4)'
+      x-permission: 'batch:read'
+      x-spec-ref: '§5.3'
+      x-detail-cp: CP05
+      description: >-
+        Mã QR chứa mã lô. Lô ngoài phạm vi ⇒ 404. Chỉ đọc (không ghi audit). Trả text/html in được (không script), CSP như tem
+        giá kệ — client hiển thị bằng iframe sandbox. Header X-Label-Count = số tem.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchLabelsRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/landed-cost-types:
     get:
       operationId: getAdminLandedCostTypes
@@ -12851,6 +13330,254 @@ components:
                 description: 'nhà cung cấp thu (cộng nợ nhà cung cấp) / trả bên khác'
               refundable_on_return:
                 type: boolean
+    SupplierReturnLineInput:
+      type: object
+      required: [batch_id]
+      additionalProperties: false
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        qty_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          description: 'hàng cân: gam trả'
+        qty_units:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+          description: 'hàng đếm: số đơn vị trả'
+        refund_landed_amount:
+          type: integer
+          minimum: 0
+          maximum: 1000000000000
+          description: 'chi phí nhập hoàn lại — bỏ trống ⇒ gợi ý theo tỷ lệ; sửa cần purchase_price:write'
+    SupplierReturnCreateRequest:
+      type: object
+      required: [supplier_id, location_id]
+      additionalProperties: false
+      properties:
+        supplier_id:
+          type: string
+          format: uuid
+        location_id:
+          type: string
+          format: uuid
+        receipt_id:
+          type: [string, 'null']
+          format: uuid
+        reason:
+          type: [string, 'null']
+          maxLength: 500
+        lines:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/SupplierReturnLineInput'
+    SupplierReturnUpdateRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        reason:
+          type: [string, 'null']
+          maxLength: 500
+    SupplierReturnLineAddRequest:
+      type: object
+      required: [version, line]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        line:
+          $ref: '#/components/schemas/SupplierReturnLineInput'
+    SupplierReturnLineUpdateRequest:
+      type: object
+      required: [version, line]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        line:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            qty_g:
+              type: integer
+              minimum: 0
+              maximum: 100000000
+              description: 'hàng cân: gam trả'
+            qty_units:
+              type: integer
+              minimum: 0
+              maximum: 10000000
+              description: 'hàng đếm: số đơn vị trả'
+            refund_landed_amount:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+              description: 'chi phí nhập hoàn lại — bỏ trống ⇒ gợi ý theo tỷ lệ; sửa cần purchase_price:write'
+    SupplierReturnVersionRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+    BatchLabelsRequest:
+      type: object
+      required: [batch_ids]
+      additionalProperties: false
+      properties:
+        batch_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: string
+            format: uuid
+        copies:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 1
+        layout:
+          type: string
+          enum: [A4_24, A4_10]
+          default: A4_24
+    SupplierReturn:
+      type: object
+      description: 'Phiếu trả nhà cung cấp. refund_landed_amount chỉ có khi người xem có purchase_price:read.'
+      required: [id, code, status, version, supplier, location, receipt, reason, created_by, created_at, completed_at, cancelled_at, cancel_reason, can_see_price, lines]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          description: 'PT{yyMMdd}-{số}'
+        status:
+          $ref: '#/components/schemas/DocumentStatus'
+        version:
+          type: integer
+        supplier:
+          type: object
+          required: [id, code, name]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+        location:
+          type: object
+          required: [id, code, name]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+        receipt:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [id, code]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+        reason:
+          type: [string, 'null']
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        cancelled_at:
+          type: [string, 'null']
+          format: date-time
+        cancel_reason:
+          type: [string, 'null']
+        can_see_price:
+          type: boolean
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, batch, sku, qty_g, qty_units]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+                format: uuid
+              batch:
+                type: object
+                required: [id, code]
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  code:
+                    type: string
+              sku:
+                type: object
+                required: [id, sku_code, name, sale_unit_type]
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  sku_code:
+                    type: string
+                  name:
+                    type: string
+                  sale_unit_type:
+                    type: string
+              qty_g:
+                type: integer
+              qty_units:
+                type: integer
+              refund_landed_amount:
+                type: integer
+    SupplierReturnList:
+      type: object
+      required: [items, next_after]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SupplierReturn'
+        next_after:
+          type: [string, 'null']
+          format: uuid
     Supplier:
       type: object
       description: >-

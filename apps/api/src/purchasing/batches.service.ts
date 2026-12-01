@@ -9,6 +9,7 @@ import type { RequestStore } from '../common/request-context';
 import { escapeLike } from '../catalog/catalog-rules';
 import { ScopeService } from '../common/scope.service';
 import type { Prisma } from '../generated/prisma/client';
+import QRCode from 'qrcode';
 import { vnDay } from './purchasing-db';
 import { ReceiptsService } from './receipts.service';
 
@@ -82,6 +83,61 @@ export class BatchesService {
     return {
       items: page.map((b) => wire(b, seePrice)),
       next_after: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
+    };
+  }
+
+  /**
+   * Tem lô (§5.3 "in tem lô (QR) dán thùng"): trang HTML in được, mỗi tem có mã QR chứa mã lô (quét ở app kho / bán sỉ để
+   * chọn đúng lô), tên mặt hàng, nhà cung cấp, ngày nhận, hạn dùng. Lô ngoài phạm vi ⇒ 404 (không lộ lô tồn tại).
+   */
+  async batchLabels(q: { batch_ids: string[]; copies: number; layout: 'A4_24' | 'A4_10' }) {
+    const locs = await this.receipts.locationFilter('batch:read');
+    const rows = await this.tx.inventoryBatch.findMany({
+      where: {
+        id: { in: q.batch_ids },
+        ...(locs === 'ALL'
+          ? {}
+          : {
+              OR: [
+                { receiptLine: { receipt: { locationId: { in: locs } } } },
+                { balances: { some: { locationId: { in: locs } } } },
+              ],
+            }),
+      },
+      include: BATCH_INCLUDE,
+    });
+    if (rows.length !== new Set(q.batch_ids).size) throw notFound();
+    const order = new Map(q.batch_ids.map((id, i) => [id, i]));
+    rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    const cells: string[] = [];
+    for (const b of rows) {
+      // mã lô theo mẫu B{yyMMdd}-{số} (CHECK) ⇒ chỉ chữ số / chữ B / gạch nối
+      const qr = await QRCode.toString(b.code, { type: 'svg', margin: 0, errorCorrectionLevel: 'M' });
+      const cell =
+        `<div class="label"><div class="qr">${qr}</div><div class="info">` +
+        `<div class="code">${esc(b.code)}</div><div class="name">${esc(b.sku.name)}</div>` +
+        `<div class="meta">${b.supplier ? `Nhà cung cấp: ${esc(b.supplier.name)}<br>` : ''}` +
+        `Ngày nhận: ${esc(viDate(vnDay(b.receivedAt)))}<br>Hạn dùng: ${b.expiryDate ? esc(viDate(day(b.expiryDate) as string)) : 'chưa ghi'}</div>` +
+        `</div></div>`;
+      for (let i = 0; i < q.copies; i++) cells.push(cell);
+    }
+    const g = q.layout === 'A4_24' ? { cols: 3, rows: 8, h: 33, qr: 26 } : { cols: 2, rows: 5, h: 54, qr: 44 };
+    const perPage = g.cols * g.rows;
+    const pages: string[] = [];
+    for (let i = 0; i < cells.length; i += perPage)
+      pages.push(`<div class="page">${cells.slice(i, i + perPage).join('')}</div>`);
+    return {
+      count: cells.length,
+      html:
+        '<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Tem lô</title><style>' +
+        '@page{size:A4;margin:8mm}html,body{margin:0;padding:0;font-family:Arial,sans-serif}' +
+        `.page{display:grid;grid-template-columns:repeat(${g.cols},1fr);grid-auto-rows:${g.h}mm;gap:1mm;break-after:page}` +
+        '.page:last-child{break-after:auto}' +
+        '.label{box-sizing:border-box;height:100%;border:1px dashed #999;padding:1.5mm;overflow:hidden;display:flex;gap:1.5mm}' +
+        `.qr{flex:0 0 ${g.qr}mm}.qr svg{width:${g.qr}mm;height:${g.qr}mm;display:block}` +
+        '.info{display:flex;flex-direction:column;min-width:0}.code{font-family:monospace;font-size:11pt;font-weight:bold}' +
+        '.name{font-size:9pt;font-weight:bold;line-height:1.15;max-height:2.3em;overflow:hidden}.meta{font-size:7pt;color:#333;margin-top:auto}' +
+        `</style></head><body>${pages.join('')}</body></html>`,
     };
   }
 
@@ -220,6 +276,10 @@ type BatchRow = Prisma.InventoryBatchGetPayload<{ include: typeof BATCH_INCLUDE 
 
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy lô');
+const esc = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+/** 2026-12-02 ⇒ 02/12/2026 */
+const viDate = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
 
 function wire(b: BatchRow, seePrice: boolean) {
   return {

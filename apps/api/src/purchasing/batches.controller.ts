@@ -1,6 +1,8 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { LABEL_CSP } from '../labels/labels.controller';
 import { z } from 'zod';
-import { RequirePermission } from '../common/access';
+import { NoAudit, RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { optText, text, uuid } from '../org/org-fields';
 import { BATCH_STATUSES, BatchesService } from './batches.service';
@@ -28,6 +30,14 @@ const BatchCost = z
     'ghi đúng một trong hai: tổng tiền hàng hoặc giá theo kg',
   );
 
+const BatchLabels = z
+  .object({
+    batch_ids: z.array(uuid).min(1).max(200),
+    copies: z.number().int().min(1).max(20).default(1),
+    layout: z.enum(['A4_24', 'A4_10']).default('A4_24'),
+  })
+  .strict();
+
 /** /v1/admin/batches — lô hàng (CP05 lát 3): danh sách, nhập / sửa giá nhập. */
 @Controller('admin')
 export class BatchesController {
@@ -48,6 +58,20 @@ export class BatchesController {
   }
 
   /** người ghi chi phí cần danh mục loại chi phí (review bảo mật lát 3) */
+  /** Tem lô mã QR — trang HTML in được (CSP như tem giá kệ: không script, sandbox) */
+  @RequirePermission('batch:read')
+  @NoAudit('in tem lô chỉ đọc dữ liệu lô, không ghi')
+  @HttpCode(200)
+  @Post('batch-labels')
+  async batchLabels(@Body(new ZodPipe(BatchLabels)) q: z.infer<typeof BatchLabels>, @Res() res: Response) {
+    const out = await this.batches.batchLabels(q);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Security-Policy', LABEL_CSP);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Label-Count', String(out.count));
+    res.end(out.html);
+  }
+
   @RequirePermission('purchase_price:write')
   @Get('landed-cost-types')
   landedCostTypes() {

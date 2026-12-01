@@ -4,11 +4,13 @@ import { ScopeService } from '../common/scope.service';
 import { BatchesController } from './batches.controller';
 import { BatchesService } from './batches.service';
 import { ReceiptsController } from './receipts.controller';
+import { SupplierReturnsController } from './supplier-returns.controller';
+import { SupplierReturnsService } from './supplier-returns.service';
 import { ReceiptsService } from './receipts.service';
 
 /** Mua hàng: phiếu nhận, lô, chi phí nhập, trả nhà cung cấp (CP05). */
 @Module({
-  controllers: [ReceiptsController, BatchesController],
-  providers: [ReceiptsService, BatchesService, AuditOutboxService, ScopeService],
+  controllers: [ReceiptsController, BatchesController, SupplierReturnsController],
+  providers: [ReceiptsService, BatchesService, SupplierReturnsService, AuditOutboxService, ScopeService],
 })
 export class PurchasingModule {}

@@ -204,4 +204,43 @@ describe('máy tính bảng ở kho tổng (CP05 lát 6a)', () => {
       ),
     ).rejects.toThrow(/pos_enrollment_codes_owner/);
   });
+
+  it('cửa hàng trưởng không kích hoạt / thu hồi / thấy máy kho; mất vai trò kho ⇒ phiên chết; chỉ quyền cấp riêng không đăng nhập; kho còn máy không lưu trữ được', async () => {
+    const d = await warehouseDevice();
+    const sm = await e.storeManager({ grants: ['device:write'] });
+    expect(err(await sm.post(`/admin/pos-devices/${d.id}/revoke`, { reason: 'thử thu hồi' }))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
+    const smList = await sm.get('/admin/pos-devices');
+    expect((smList.body as { items: { id: string }[] }).items.map((x) => x.id)).not.toContain(d.id);
+    // mất vai trò ở kho giữa phiên ⇒ request kế tiếp: phiên chết
+    const code = await staff('WAREHOUSE_STAFF', 'WAREHOUSE', wh);
+    const login = await pin(d, code);
+    expect(login.status).toBe(200);
+    const c = as(login.body.access_token as string, d.id);
+    await e.db.q(
+      `UPDATE core.user_role_assignments SET revoked_at = now(), revoked_by = $2
+        WHERE user_id = (SELECT user_id FROM core.staff WHERE staff_code = $1)`,
+      [code, e.masterId],
+    );
+    expect(err(await c.get('/admin/receipts'))).toEqual([401, 'SESSION_REVOKED']);
+    // chỉ có quyền cấp riêng phạm vi kho (không vai trò) ⇒ không đăng nhập được
+    const grantOnly = `NV${e.hex()}`;
+    const uid = randomUUID();
+    await e.db.q(`INSERT INTO core.users (id, type, pin_hash) VALUES ($1, 'STAFF', $2)`, [
+      uid,
+      await hashSecret('246813', ARGON_PROFILES.PASSWORD),
+    ]);
+    await e.db.q(`INSERT INTO core.staff (user_id, staff_code, full_name) VALUES ($1, $2, $2)`, [uid, grantOnly]);
+    await e.db.q(
+      `INSERT INTO core.user_permission_grants (id, user_id, permission_code, scope_type, scope_id, granted_by)
+       VALUES ($1, $2, 'receipt:create', 'WAREHOUSE', $3, $4)`,
+      [randomUUID(), uid, wh, e.masterId],
+    );
+    expect((await pin(d, grantOnly)).status).toBe(401);
+    // kho còn máy tính bảng đang hoạt động ⇒ không lưu trữ được; thu hồi máy rồi mới lưu trữ
+    const arch = await e.master.patch(`/admin/warehouses/${wh}`, { archived: true });
+    expect(err(arch)).toEqual([422, 'CATALOG_RULE_VIOLATION']);
+  });
 });

@@ -235,6 +235,14 @@ export class OrgService {
       SELECT id FROM core.warehouses WHERE id = ${id}::uuid FOR NO KEY UPDATE`;
     if (!locked.length) throw notFound('kho');
     const before = await this.tx.warehouse.findUniqueOrThrow({ where: { id } });
+    // như lưu trữ cửa hàng: còn máy tính bảng đang hoạt động ở kho ⇒ thu hồi trước (CP05 NC-42; kích hoạt máy giữ FOR SHARE
+    // trên kho nên không lọt máy kích hoạt song song)
+    if (b.archived === true && before.archivedAt === null) {
+      const [n] = await this.tx.$queryRaw<{ devices: number }[]>`
+        SELECT count(*)::int AS devices FROM core.pos_devices WHERE warehouse_id = ${id}::uuid AND status = 'ACTIVE'`;
+      if (n && n.devices > 0)
+        throw rule('Kho tổng còn máy tính bảng đang hoạt động — thu hồi máy trước', { active_devices: n.devices });
+    }
     const w = await catalogWrite(() =>
       this.tx.warehouse.update({
         where: { id },

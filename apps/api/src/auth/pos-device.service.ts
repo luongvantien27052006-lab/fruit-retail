@@ -282,7 +282,7 @@ export class PosDeviceService {
         d.status === 'ACTIVE' ? 'Thiết bị đã được kích hoạt' : 'Thiết bị đã bị thu hồi — máy phải đăng ký lại',
       );
     // FOR SHARE: "lưu trữ / ngừng cửa hàng" (FOR NO KEY UPDATE + đếm máy ACTIVE) chờ lần kích hoạt này xong rồi đếm lại
-    // (review TS lát 4 C1). Thứ tự khóa: pos_devices → stores → registers (ERD §6.2)
+    // (review TS lát 4 C1). Thứ tự khóa: pos_devices → stores / warehouses (FOR SHARE) → registers (ERD §6.2)
     if (d.storeId) {
       const [store] = await this.tx.$queryRaw<{ status: string; archived: boolean }[]>`
         SELECT status::text, archived_at IS NOT NULL AS archived FROM core.stores WHERE id = ${d.storeId}::uuid FOR SHARE`;

@@ -72,7 +72,18 @@ export function ReceiptDetail({
     [onChanged],
   );
   /** mọi thao tác ghi: người khác vừa sửa phiếu (409) ⇒ tải lại phiếu rồi báo */
-  const run = useCallback((fn: () => Promise<unknown>) => a.run(() => reloadOnConflict(fn, load)), [a.run, load]);
+  const run = useCallback(
+    (fn: () => Promise<unknown>) =>
+      a.run(() =>
+        reloadOnConflict(fn, async () => {
+          // tải lại phiếu mới nhất: cập nhật cả danh sách, bỏ dòng đang sửa (so sánh trên bản cũ sẽ gửi thiếu)
+          apply(await bff<Receipt>(`/api/admin/receipts/${id}`));
+          setEditing(null);
+          setFormRev((v) => v + 1);
+        }),
+      ),
+    [a.run, apply, id],
+  );
 
   if (!r)
     return (
@@ -483,7 +494,7 @@ function LineForm({
     });
   }
 
-  const units = sku?.units.filter((u) => u.for_purchase && (!u.archived_at || u.id === line?.sku_unit?.id)) ?? [];
+  const units = sku?.units.filter((u) => u.id === line?.sku_unit?.id || (u.for_purchase && !u.archived_at)) ?? [];
   return (
     <form className="mt12" onSubmit={submit}>
       <h3>{line ? `Sửa dòng ${line.line_no} — ${line.sku.name}` : 'Thêm dòng hàng'}</h3>

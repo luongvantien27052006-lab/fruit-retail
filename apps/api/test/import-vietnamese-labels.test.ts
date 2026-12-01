@@ -189,4 +189,14 @@ describe('báo lỗi từng dòng: không lặp tên cột ("Mã mặt hàng: m�
     expect(lines.some((l) => l === 'Danh mục: mỗi cấp tối đa 100 ký tự')).toBe(true);
     expect(lines.some((l) => l.includes('chỉ ghi có hoặc không'))).toBe(true);
   });
+
+  it('câu "đi cùng nhau" giữ nguyên (không cắt thành "và chủ tài khoản…")', () => {
+    const r = SupplierRow.safeParse({ code: 'VUON-1', name: 'Vườn', type: 'Nhà vườn', account_number: '1234567' });
+    if (r.success) throw new Error('phải lỗi');
+    const lines = rowIssues(r.error, Object.fromEntries(SUPPLIER_COLUMNS.map((c) => [c.key, c.label]))).map(
+      (i) => `${i.label}: ${i.message}`,
+    );
+    for (const l of lines) expect(l, l).not.toMatch(/: (và|hoặc|hay|với|cùng)\b/);
+    expect(lines.join('\n')).toMatch(/chủ tài khoản/);
+  });
 });

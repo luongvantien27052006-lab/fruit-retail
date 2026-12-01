@@ -310,9 +310,16 @@ function dropLabel(message: string, label: string): string {
     if (p && (l.includes(p) || p.includes(l))) return m[2];
   }
   // "Mã cân 5 chữ số" / "Mã cân khác 00000" — câu bắt đầu đúng bằng tên cột
-  if (l && fold(message).startsWith(`${l} `)) {
-    const rest = message.slice(l.length).trim();
-    if (rest) return rest;
+  // Cắt theo đúng tiền tố đã khớp trên câu NFC (không theo độ dài tên đã chuẩn hóa). Không cắt khi phần còn lại bắt đầu
+  // bằng liên từ — "số tài khoản và chủ tài khoản đi cùng nhau" phải giữ nguyên (review vòng 4).
+  const nfc = message.normalize('NFC');
+  const base = label
+    .normalize('NFC')
+    .replace(/\s*\(.*?\)\s*$/, '')
+    .trim();
+  if (base && nfc.toLowerCase().startsWith(`${base.toLowerCase()} `)) {
+    const rest = nfc.slice(base.length).trim();
+    if (rest && !/^(và|hoặc|hay|với|cùng)\b/i.test(rest)) return rest;
   }
   return message;
 }

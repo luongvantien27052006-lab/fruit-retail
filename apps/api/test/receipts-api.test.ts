@@ -349,7 +349,16 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
       const pending = e.master
         .post(`/admin/receipts/${d.id}/cancel`, { version: d.version, reason: 'Nhập nhầm' })
         .then((x) => x);
-      await new Promise((res) => setTimeout(res, 500)); // hủy đang chờ khóa lô
+      // chờ tới khi lệnh hủy THỰC SỰ đang chờ khóa (không dựa vào thời gian cố định)
+      let waiting = false;
+      for (let i = 0; i < 100 && !waiting; i++) {
+        const w = await e.db.q(
+          `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%inventory_batches%FOR UPDATE%'`,
+        );
+        waiting = w.length > 0;
+        if (!waiting) await new Promise((res) => setTimeout(res, 50));
+      }
+      expect(waiting).toBe(true);
       await c.query('COMMIT');
       expect(err(await pending)).toEqual([422, 'DOCUMENT_HAS_DOWNSTREAM']);
     } finally {

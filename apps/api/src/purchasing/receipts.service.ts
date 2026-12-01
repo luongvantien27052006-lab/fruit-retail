@@ -351,7 +351,9 @@ export class ReceiptsService {
     if (l.invoice_price_per_unit != null && l.invoice_price_per_kg === undefined) merged.invoice_price_per_kg = null;
     const data = await this.lineData(
       merged,
-      l.sku_id !== undefined && l.sku_id !== cur.skuId,
+      // đổi mặt hàng / loại thùng ⇒ kiểm như dòng mới (không chọn mục đã lưu trữ)
+      (l.sku_id !== undefined && l.sku_id !== cur.skuId) ||
+        (l.container_type_id != null && l.container_type_id !== cur.containerTypeId),
       vnDay(before.receivedAt),
     );
     await this.tx.goodsReceiptLine.update({ where: { id: lineId }, data });
@@ -694,6 +696,9 @@ export class ReceiptsService {
     if (rejU > (l.units ?? 0)) throw invalid('Số lượng loại ra lớn hơn số đếm được', { field: 'rejected_units' });
     if (qc === 'PARTIAL' && rejG === 0 && rejU === 0)
       throw invalid('"Đạt một phần" phải ghi lượng loại ra', { field: 'rejected_g' });
+    // hàng đếm: phần nhận tính theo số đơn vị ⇒ đạt một phần phải ghi số loại ra
+    if (qc === 'PARTIAL' && base === 'COUNT' && rejU === 0)
+      throw invalid('Hàng đếm "đạt một phần" phải ghi số lượng loại ra', { field: 'rejected_units' });
     if (l.invoice_price_per_kg != null && l.invoice_price_per_unit != null)
       throw invalid('Chỉ ghi một kiểu giá: theo kg hoặc theo đơn vị mua', { field: 'invoice_price_per_unit' });
     if (l.invoice_price_per_unit != null && !(l.sku_unit_id && containers > 0))

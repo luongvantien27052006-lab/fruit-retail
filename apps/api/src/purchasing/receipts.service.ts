@@ -7,7 +7,7 @@ import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
 import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
-import { stockBase, type SaleUnitType } from '../catalog/catalog-rules';
+import { escapeLike, stockBase, type SaleUnitType } from '../catalog/catalog-rules';
 import type { Prisma } from '../generated/prisma/client';
 import { addDays, nextCodes, purchasingWrite, vnDay } from './purchasing-db';
 
@@ -82,40 +82,53 @@ const RECEIPT_INCLUDE = {
   },
 } satisfies Prisma.GoodsReceiptInclude;
 
-/** Lượng nhận được (sau khi loại ra) của một dòng */
-const accepted = (l: {
+type Base = 'GRAM' | 'COUNT';
+interface LineQty {
   netG: number;
   rejectedG: number;
   units: number | null;
   rejectedUnits: number;
   qcResult: string;
-}) => ({
-  g: l.qcResult === 'FAIL' ? 0 : l.netG - l.rejectedG,
-  units: l.qcResult === 'FAIL' ? 0 : (l.units ?? 0) - l.rejectedUnits,
-});
+}
+/** Đơn vị tồn của kiểu bán (hàng nhận được: không có combo / dịch vụ — chặn ở lineData) */
+const baseOf = (t: string): Base => (stockBase(t as SaleUnitType) === 'GRAM' ? 'GRAM' : 'COUNT');
+/** chia làm tròn nửa lên (a, d > 0) */
+const roundDiv = (a: bigint, d: bigint) => (a * 2n + d) / (2n * d);
 
 /**
- * Tiền hàng của lô theo chứng từ nhà cung cấp, tính trên phần NHẬN (phần loại ra không trả tiền — trả lại nhà cung cấp):
- * - giá theo kg: giá × gam nhận / 1000;
- * - giá theo đơn vị mua (thùng, sọt — §5.3 "đ/thùng"): giá × số thùng × (gam nhận / gam tịnh) — phần loại ra trừ theo tỷ lệ.
- * Làm tròn nửa lên tới đồng (số nguyên, ADR-004). Không có giá ⇒ NULL (lô chờ giá).
+ * Lượng nhận được (sau khi loại ra) của một dòng (NC-37):
+ * - hàng cân: gam nhận = tịnh − gam loại ra; số quả (nếu đếm) = số quả − số quả loại ra;
+ * - hàng đếm: số nhận = số đếm − số loại ra; gam nhận = tịnh × số nhận ÷ số đếm (phần loại ra không tính khối lượng).
  */
-export function invoiceAmount(l: {
-  netG: number;
-  rejectedG: number;
-  containers: number;
-  qcResult: string;
-  invoicePricePerKg: bigint | null;
-  invoicePricePerUnit: bigint | null;
-}): bigint | null {
-  const g = BigInt(l.qcResult === 'FAIL' ? 0 : l.netG - l.rejectedG);
-  if (l.invoicePricePerKg != null) return (l.invoicePricePerKg * g * 2n + 1000n) / 2000n;
-  if (l.invoicePricePerUnit != null) {
-    const net = BigInt(l.netG);
-    if (net === 0n) return 0n;
-    return (l.invoicePricePerUnit * BigInt(l.containers) * g * 2n + net) / (2n * net);
+export const accepted = (l: LineQty, base: Base) => {
+  if (l.qcResult === 'FAIL') return { g: 0, units: 0 };
+  const units = (l.units ?? 0) - l.rejectedUnits;
+  if (base === 'COUNT') {
+    const all = l.units ?? 0;
+    return { g: all > 0 ? Number(roundDiv(BigInt(l.netG) * BigInt(units), BigInt(all))) : 0, units };
   }
-  return null;
+  return { g: l.netG - l.rejectedG, units };
+};
+
+/**
+ * Tiền hàng của lô theo chứng từ nhà cung cấp, tính trên phần NHẬN (phần loại ra không trả tiền — NC-37). Tỷ lệ nhận:
+ * hàng cân theo gam, hàng đếm theo số đơn vị.
+ * - giá theo kg: giá × gam nhận / 1000;
+ * - giá theo đơn vị mua (thùng, sọt — §5.3 "đ/thùng"): giá × số thùng × tỷ lệ nhận.
+ * Làm tròn nửa lên tới đồng (ADR-004). Không có giá ⇒ NULL (lô chờ giá). Thiếu mẫu số (không cân / không đếm) ⇒ NULL —
+ * KHÔNG bao giờ ra 0 lặng lẽ (FR-INV-06); dòng không đạt ⇒ 0 (không trả tiền).
+ */
+export function invoiceAmount(
+  l: LineQty & { containers: number; invoicePricePerKg: bigint | null; invoicePricePerUnit: bigint | null },
+  base: Base,
+): bigint | null {
+  if (l.invoicePricePerKg == null && l.invoicePricePerUnit == null) return null;
+  if (l.qcResult === 'FAIL') return 0n;
+  const a = accepted(l, base);
+  if (l.invoicePricePerKg != null) return a.g > 0 ? roundDiv(l.invoicePricePerKg * BigInt(a.g), 1000n) : null;
+  const [num, den] = base === 'COUNT' ? [a.units, l.units ?? 0] : [a.g, l.netG];
+  if (den <= 0 || l.containers <= 0) return null;
+  return roundDiv((l.invoicePricePerUnit as bigint) * BigInt(l.containers) * BigInt(num), BigInt(den));
 }
 
 /**
@@ -159,7 +172,9 @@ export class ReceiptsService {
       ...(q.from || q.to
         ? { receivedAt: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lt: new Date(q.to) } : {}) } }
         : {}),
-      ...(q.q ? { OR: [{ code: { contains: q.q.toUpperCase() } }, { invoiceRef: { contains: q.q } }] } : {}),
+      ...(q.q
+        ? { OR: [{ code: { contains: escapeLike(q.q.toUpperCase()) } }, { invoiceRef: { contains: escapeLike(q.q) } }] }
+        : {}),
       ...(q.after ? { id: { lt: q.after } } : {}),
     };
     if (q.location_id && locs !== 'ALL' && !locs.includes(q.location_id)) return { items: [], next_after: null };
@@ -208,6 +223,13 @@ export class ReceiptsService {
     await this.assertLocation(b.location_id);
     if ((b.lines?.length ?? 0) > MAX_LINES) throw invalid(`Một phiếu tối đa ${MAX_LINES} dòng`);
     const id = uuidv7();
+    const receivedAt = b.received_at ? this.receivedAt(b.received_at) : new Date();
+    // kiểm + khóa mặt hàng của mọi dòng TRƯỚC, cấp mã phiếu SAU CÙNG (ERD §6.2: code_sequences cuối)
+    const lines: Prisma.GoodsReceiptLineUncheckedUpdateInput[] = [];
+    for (const l of b.lines ?? []) {
+      if (PRICE_FIELDS.some((k) => l[k] != null)) this.assertPriceWrite();
+      lines.push(await this.lineData(l, true, vnDay(receivedAt)));
+    }
     const [code] = await nextCodes(this.tx, 'PN', 1);
     await this.tx.goodsReceipt.create({
       data: {
@@ -215,14 +237,17 @@ export class ReceiptsService {
         code: code as string,
         supplierId: b.supplier_id,
         locationId: b.location_id,
-        receivedAt: b.received_at ? this.receivedAt(b.received_at) : new Date(),
+        receivedAt,
         invoiceRef: b.invoice_ref ?? null,
         note: b.note ?? null,
         createdBy: p.userId,
       },
     });
     let lineNo = 0;
-    for (const l of b.lines ?? []) await this.insertLine(id, ++lineNo, l);
+    for (const data of lines)
+      await this.tx.goodsReceiptLine.create({
+        data: { id: uuidv7(), receiptId: id, lineNo: ++lineNo, ...data } as Prisma.GoodsReceiptLineUncheckedCreateInput,
+      });
     const r = await this.load(id);
     await this.ao.recordAudit({
       action: 'goods_receipt.create',
@@ -278,7 +303,11 @@ export class ReceiptsService {
     const before = await this.lockDraft(id, version);
     if (before.lines.length >= MAX_LINES) throw invalid(`Một phiếu tối đa ${MAX_LINES} dòng`);
     const lineNo = before.lines.reduce((m, x) => Math.max(m, x.lineNo), 0) + 1;
-    await this.insertLine(id, lineNo, l);
+    if (PRICE_FIELDS.some((k) => l[k] != null)) this.assertPriceWrite();
+    const data = await this.lineData(l, true, vnDay(before.receivedAt));
+    await this.tx.goodsReceiptLine.create({
+      data: { id: uuidv7(), receiptId: id, lineNo, ...data } as Prisma.GoodsReceiptLineUncheckedCreateInput,
+    });
     await this.bump(id);
     return this.afterChange(id, 'goods_receipt.line_add', before);
   }
@@ -288,6 +317,14 @@ export class ReceiptsService {
     const cur = before.lines.find((x) => x.id === lineId);
     if (!cur) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng hàng');
     if (PRICE_FIELDS.some((k) => l[k] !== undefined)) this.assertPriceWrite();
+    // dòng đã có giá: đổi mặt hàng / đơn vị mua làm giá cũ gắn sang hàng khác ⇒ cũng cần quyền ghi giá
+    const priced = cur.invoicePricePerKg != null || cur.invoicePricePerUnit != null;
+    if (
+      priced &&
+      ((l.sku_id !== undefined && l.sku_id !== cur.skuId) ||
+        (l.sku_unit_id !== undefined && l.sku_unit_id !== cur.skuUnitId))
+    )
+      this.assertPriceWrite();
     const merged: LineInput = {
       sku_id: l.sku_id ?? cur.skuId,
       sku_unit_id: l.sku_unit_id !== undefined ? l.sku_unit_id : cur.skuUnitId,
@@ -312,7 +349,11 @@ export class ReceiptsService {
     // đổi kiểu giá (kg ↔ đơn vị): gửi một trường giá ⇒ trường kia về trống
     if (l.invoice_price_per_kg != null && l.invoice_price_per_unit === undefined) merged.invoice_price_per_unit = null;
     if (l.invoice_price_per_unit != null && l.invoice_price_per_kg === undefined) merged.invoice_price_per_kg = null;
-    const data = await this.lineData(merged, false);
+    const data = await this.lineData(
+      merged,
+      l.sku_id !== undefined && l.sku_id !== cur.skuId,
+      vnDay(before.receivedAt),
+    );
     await this.tx.goodsReceiptLine.update({ where: { id: lineId }, data });
     await this.bump(id);
     return this.afterChange(id, 'goods_receipt.line_update', before);
@@ -338,24 +379,35 @@ export class ReceiptsService {
     const before = await this.lockDraft(id, version);
     if (!before.lines.length) throw invalid('Phiếu chưa có dòng hàng');
     const p = this.principal();
-    const skus = await this.tx.sku.findMany({
-      where: { id: { in: [...new Set(before.lines.map((l) => l.skuId))] } },
-      select: {
-        id: true,
-        saleUnitType: true,
-        shelfLifeDays: true,
-        alertDaysBeforeExpiry: true,
-        stopAppDaysBeforeExpiry: true,
-        archivedAt: true,
-      },
-    });
+    // kiểm lại (phiếu tạm có thể nằm vài ngày): nhà cung cấp, vị trí, mặt hàng chưa lưu trữ — khóa FOR SHARE (chặn lưu trữ
+    // song song), mặt hàng theo id tăng dần (ERD §6.2: skus trước)
+    const skuIds = [...new Set(before.lines.map((l) => l.skuId))].sort();
+    const skus = await this.tx.$queryRaw<
+      {
+        id: string;
+        sale_unit_type: string;
+        shelf_life_days: number | null;
+        alert_days_before_expiry: number | null;
+        stop_app_days_before_expiry: number | null;
+        archived: boolean;
+      }[]
+    >`SELECT id::text, sale_unit_type::text, shelf_life_days, alert_days_before_expiry, stop_app_days_before_expiry,
+             archived_at IS NOT NULL AS archived
+        FROM core.skus WHERE id = ANY(${skuIds}::uuid[]) ORDER BY id FOR SHARE`;
     const skuById = new Map(skus.map((s) => [s.id, s]));
+    await this.assertSupplier(before.supplierId);
+    await this.assertLocation(before.locationId);
     const passing = before.lines.filter((l) => l.qcResult !== 'FAIL');
+    const today = vnDay();
     for (const l of passing) {
-      const a = accepted(l);
-      const base = stockBase(skuById.get(l.skuId)?.saleUnitType as SaleUnitType);
-      if (base === 'COUNT' ? a.units <= 0 : a.g <= 0)
+      const s = skuById.get(l.skuId);
+      if (!s || s.archived)
+        throw invalid(`Dòng ${l.lineNo}: mặt hàng đã lưu trữ — sửa dòng trước khi hoàn thành`, { line_no: l.lineNo });
+      const a = accepted(l, baseOf(s.sale_unit_type));
+      if (baseOf(s.sale_unit_type) === 'COUNT' ? a.units <= 0 : a.g <= 0)
         throw invalid(`Dòng ${l.lineNo}: không còn lượng nhận sau khi loại ra`, { line_no: l.lineNo });
+      const exp = day(l.expiryDate);
+      if (exp && exp < today) throw invalid(`Dòng ${l.lineNo}: hạn dùng đã qua`, { line_no: l.lineNo });
     }
     await this.tx.goodsReceipt.update({
       where: { id },
@@ -364,11 +416,11 @@ export class ReceiptsService {
     const received = vnDay(before.receivedAt);
     const codes = await nextCodes(this.tx, 'B', passing.length);
     const batches = passing.map((l, i) => {
-      const s = skuById.get(l.skuId);
-      const a = accepted(l);
-      const count = stockBase(s?.saleUnitType as SaleUnitType) === 'COUNT';
-      const expiry = day(l.expiryDate) ?? (s?.shelfLifeDays != null ? addDays(received, s.shelfLifeDays) : null);
-      const amount = invoiceAmount(l);
+      const s = skuById.get(l.skuId) as NonNullable<ReturnType<typeof skuById.get>>;
+      const base = baseOf(s.sale_unit_type);
+      const a = accepted(l, base);
+      const expiry = day(l.expiryDate) ?? (s.shelf_life_days != null ? addDays(received, s.shelf_life_days) : null);
+      const amount = invoiceAmount(l, base);
       const brix = l.brixX10.length ? Math.round(l.brixX10.reduce((x, y) => x + y, 0) / l.brixX10.length) : null;
       return {
         line: l,
@@ -377,12 +429,15 @@ export class ReceiptsService {
         expiry,
         amount,
         brix,
-        qtyG: count ? 0 : a.g,
-        qtyUnits: a.units,
-        // hàng đếm: tồn theo số đơn vị; vẫn lưu khối lượng nhận trên lô
+        // tồn theo đơn vị chuẩn (§21.3.1): hàng đếm theo số đơn vị; hàng cân theo gam — chỉ "quả theo cân" giữ thêm số quả
+        // (như danh mục CP04); lô vẫn lưu đủ khối lượng + số đếm nhận làm thông tin
+        qtyG: base === 'COUNT' ? 0 : a.g,
+        qtyUnits: base === 'COUNT' || s.sale_unit_type === 'PIECE_BY_WEIGHT' ? a.units : 0,
         batchG: a.g,
-        alert: expiry && s?.alertDaysBeforeExpiry != null ? addDays(expiry, -s.alertDaysBeforeExpiry) : null,
-        stopApp: expiry && s?.stopAppDaysBeforeExpiry != null ? addDays(expiry, -s.stopAppDaysBeforeExpiry) : null,
+        batchUnits: a.units,
+        alert: expiry && s.alert_days_before_expiry != null ? addDays(expiry, -s.alert_days_before_expiry) : null,
+        stopApp:
+          expiry && s.stop_app_days_before_expiry != null ? addDays(expiry, -s.stop_app_days_before_expiry) : null,
       };
     });
     for (const b of batches) {
@@ -401,14 +456,14 @@ export class ReceiptsService {
           brixAvgX10: b.brix,
           avgPieceG: b.line.avgPieceG,
           qtyInG: BigInt(b.batchG),
-          qtyInUnits: b.qtyUnits,
+          qtyInUnits: b.batchUnits,
           invoiceAmount: b.amount,
           status: b.amount == null ? 'PENDING_COST' : 'ACTIVE',
         },
       });
     }
     // phát sinh theo (vị trí, lô) tăng dần — thứ tự khóa số dư (ERD §6.2); cùng một vị trí ⇒ theo mã lô
-    const today = vnDay();
+    // (today: ngày làm việc đã tính ở trên)
     for (const b of [...batches].sort((x, y) => (x.id < y.id ? -1 : 1))) {
       await purchasingWrite(() =>
         this.tx.stockMovement.create({
@@ -599,23 +654,21 @@ export class ReceiptsService {
     return d;
   }
 
-  private async insertLine(receiptId: string, lineNo: number, l: LineInput) {
-    if (PRICE_FIELDS.some((k) => l[k] != null)) this.assertPriceWrite();
-    const data = await this.lineData(l, true);
-    await this.tx.goodsReceiptLine.create({
-      data: { id: uuidv7(), receiptId, lineNo, ...data } as Prisma.GoodsReceiptLineUncheckedCreateInput,
-    });
-  }
-
   /** Kiểm + tính dòng: tịnh = cả bì − số thùng × bì (§5.3); trả dữ liệu ghi (khóa SKU FOR SHARE — chặn lưu trữ song song). */
-  private async lineData(l: LineInput, isNew: boolean): Promise<Prisma.GoodsReceiptLineUncheckedUpdateInput> {
+  private async lineData(
+    l: LineInput,
+    isNew: boolean,
+    receivedDay?: string,
+  ): Promise<Prisma.GoodsReceiptLineUncheckedUpdateInput> {
     const sku = await this.tx.$queryRaw<{ sale_unit_type: SaleUnitType; archived: boolean }[]>`
       SELECT sale_unit_type, archived_at IS NOT NULL AS archived FROM core.skus WHERE id = ${l.sku_id}::uuid FOR SHARE`;
     const s = sku[0];
     if (!s) throw invalid('Không tìm thấy mặt hàng', { field: 'sku_id' });
     if (s.archived && isNew) throw invalid('Mặt hàng đã lưu trữ', { field: 'sku_id' });
     const base = stockBase(s.sale_unit_type);
-    if (base === 'NONE') throw invalid('Mặt hàng không quản lý tồn kho (combo / dịch vụ)', { field: 'sku_id' });
+    // combo lắp từ hàng có sẵn (CP08), dịch vụ không tồn kho ⇒ không nhận từ nhà cung cấp
+    if (base === 'NONE' || s.sale_unit_type === 'BUNDLE')
+      throw invalid('Combo và dịch vụ không nhận hàng từ nhà cung cấp', { field: 'sku_id' });
     if (l.sku_unit_id) {
       const u = await this.tx.skuUnit.findFirst({ where: { id: l.sku_unit_id, skuId: l.sku_id } });
       if (!u) throw invalid('Đơn vị mua không thuộc mặt hàng', { field: 'sku_unit_id' });
@@ -645,7 +698,13 @@ export class ReceiptsService {
       throw invalid('Chỉ ghi một kiểu giá: theo kg hoặc theo đơn vị mua', { field: 'invoice_price_per_unit' });
     if (l.invoice_price_per_unit != null && !(l.sku_unit_id && containers > 0))
       throw invalid('Giá theo đơn vị mua cần chọn đơn vị mua và nhập số thùng', { field: 'invoice_price_per_unit' });
-    if (l.expiry_date && l.expiry_date < vnDay()) throw invalid('Hạn dùng đã qua', { field: 'expiry_date' });
+    if (l.invoice_price_per_kg != null && base === 'COUNT' && net <= 0)
+      throw invalid('Giá theo kg cần cân khối lượng cả bì', { field: 'gross_g' });
+    if (l.expiry_date) {
+      if (l.expiry_date < (receivedDay ?? vnDay()) || l.expiry_date < vnDay())
+        throw invalid('Hạn dùng đã qua hoặc trước ngày nhận', { field: 'expiry_date' });
+      if (l.expiry_date > addDays(vnDay(), 730)) throw invalid('Hạn dùng quá 2 năm', { field: 'expiry_date' });
+    }
     return {
       skuId: l.sku_id,
       skuUnitId: l.sku_unit_id ?? null,
@@ -723,7 +782,8 @@ export class ReceiptsService {
       cancel_reason: r.cancelReason,
       can_see_price: seePrice,
       lines: r.lines.map((l) => {
-        const a = accepted(l);
+        const base = baseOf(l.sku.saleUnitType);
+        const a = accepted(l, base);
         return {
           id: l.id,
           line_no: l.lineNo,
@@ -749,7 +809,7 @@ export class ReceiptsService {
             ? {
                 invoice_price_per_kg: num(l.invoicePricePerKg),
                 invoice_price_per_unit: num(l.invoicePricePerUnit),
-                invoice_amount: num(invoiceAmount(l)),
+                invoice_amount: num(invoiceAmount(l, base)),
               }
             : {}),
           expiry_date: day(l.expiryDate),

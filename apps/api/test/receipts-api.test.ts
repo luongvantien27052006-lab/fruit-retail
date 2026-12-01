@@ -180,14 +180,14 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
       `SELECT qty_in_g::int AS g, qty_in_units AS u FROM core.inventory_batches WHERE id = $1`,
       [count.batch?.id],
     );
-    expect(cb).toEqual({ g: 12000, u: 8 });
+    expect(cb).toEqual({ g: 9600, u: 8 }); // hàng đếm: phần loại ra không tính khối lượng (NC-37)
   });
 
   it('tính tiền hàng: làm tròn nửa lên tới đồng', () => {
     const base = { containers: 0, qcResult: 'PASS', invoicePricePerUnit: null, rejectedG: 0 };
-    expect(invoiceAmount({ ...base, netG: 1, invoicePricePerKg: 500n })).toBe(1n); // 0,5 ⇒ 1
-    expect(invoiceAmount({ ...base, netG: 1, invoicePricePerKg: 499n })).toBe(0n);
-    expect(invoiceAmount({ ...base, netG: 1000, invoicePricePerKg: null })).toBeNull();
+    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1, invoicePricePerKg: 500n }, 'GRAM')).toBe(1n); // 0,5 ⇒ 1
+    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1, invoicePricePerKg: 499n }, 'GRAM')).toBe(0n);
+    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1000, invoicePricePerKg: null }, 'GRAM')).toBeNull();
   });
 
   it('phiếu tạm: sửa dòng / thêm / xóa theo phiên bản; tịnh âm, loại ra quá tịnh, hàng đếm thiếu số quả bị từ chối', async () => {

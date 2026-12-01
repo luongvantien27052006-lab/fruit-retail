@@ -6,7 +6,14 @@ import { optText, text, uuid } from '../org/org-fields';
 import { DOC_STATUSES, QC_RESULTS, ReceiptsService } from './receipts.service';
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
-const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'ngày dạng YYYY-MM-DD');
+/** ngày thật (2026-02-31 bị từ chối) dạng năm-tháng-ngày */
+const isoDay = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'ngày dạng năm-tháng-ngày, ví dụ 2026-12-01')
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }, 'ngày không có thật');
 const price = int(1, 1_000_000_000).nullable().optional();
 const lineFields = {
   sku_id: uuid,

@@ -47,7 +47,8 @@ export class BatchesController {
     return this.batches.setCost(id, b);
   }
 
-  @RequirePermission('purchase_price:read')
+  /** người ghi chi phí cần danh mục loại chi phí (review bảo mật lát 3) */
+  @RequirePermission('purchase_price:write')
   @Get('landed-cost-types')
   landedCostTypes() {
     return this.batches.landedCostTypes();

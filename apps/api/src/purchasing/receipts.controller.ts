@@ -79,6 +79,7 @@ const Complete = z
 const CostAdd = z
   .object({
     version,
+    entry_id: uuid,
     type_code: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/, 'mã loại chi phí'),
     amount: int(1, 1_000_000_000_000),
     method: z.enum(ALLOCATION_METHODS).optional(),

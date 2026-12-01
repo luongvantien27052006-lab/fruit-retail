@@ -38,6 +38,8 @@ export interface LineInput {
 }
 export interface CostInput {
   version: number;
+  /** id khoản do máy khách sinh (UUID) — gửi lại cùng id không ghi trùng */
+  entry_id: string;
   type_code: string;
   amount: number;
   method?: AllocMethod;
@@ -464,8 +466,8 @@ export class ReceiptsService {
       orderBy: { id: 'asc' },
     });
     for (const m of manual)
-      if (!entries.some((x) => x.id === m.entry_id))
-        throw invalid('Khoản chi phí chỉ định tay không thuộc phiếu', { entry_id: m.entry_id });
+      if (!entries.some((x) => x.id === m.entry_id && x.method === 'MANUAL'))
+        throw invalid('Khoản chi phí không thuộc phiếu hoặc không phân bổ "chỉ định tay"', { entry_id: m.entry_id });
     const targets: AllocTarget[] = batches.map((b) => ({
       batchId: b.id,
       lineId: b.line.id,
@@ -567,7 +569,8 @@ export class ReceiptsService {
         SELECT DISTINCT b.code FROM core.inventory_batches b
         WHERE b.id = ANY(${batchIds}::uuid[])
           AND (EXISTS (SELECT 1 FROM core.stock_movements m
-                        WHERE m.batch_id = b.id AND NOT (m.source_type = 'goods_receipt' AND m.source_id = ${id}::uuid))
+                        WHERE m.batch_id = b.id AND NOT (m.source_type = 'goods_receipt' AND m.source_id = ${id}::uuid)
+                          AND m.source_type <> 'batch_cost')
                OR EXISTS (SELECT 1 FROM core.supplier_return_lines s WHERE s.batch_id = b.id))
         ORDER BY b.code`;
       if (downstream.length)
@@ -577,8 +580,16 @@ export class ReceiptsService {
           { batches: downstream.map((d) => d.code) },
         );
     }
+    // đảo: nhập kho của phiếu + điều chỉnh giá vốn do nhập / sửa giá lô (không phải xuất tiếp — review lát 3)
     const originals = await this.tx.stockMovement.findMany({
-      where: { sourceType: 'goods_receipt', sourceId: id, movementType: 'PURCHASE_IN', reversalOfId: null },
+      where: {
+        reversalOfId: null,
+        reversedBy: null,
+        OR: [
+          { sourceType: 'goods_receipt', sourceId: id, movementType: 'PURCHASE_IN' },
+          { sourceType: 'batch_cost', batchId: { in: batchIds } },
+        ],
+      },
       orderBy: [{ locationId: 'asc' }, { batchId: 'asc' }],
     });
     const today = new Date(vnDay());
@@ -637,15 +648,38 @@ export class ReceiptsService {
   async addCost(id: string, b: CostInput) {
     const p = this.principal();
     const before = await this.lockReceipt(id, 'purchase_price:write');
+    // chống ghi trùng (bấm hai lần / gửi lại khi mất mạng): id khoản do máy khách sinh — đã có thì trả kết quả cũ
+    const dup = await this.tx.landedCostEntry.findUnique({ where: { id: b.entry_id } });
+    if (dup) {
+      if (dup.receiptId !== id || dup.typeCode !== b.type_code || dup.amount !== BigInt(b.amount))
+        throw new AppError('IDEMPOTENCY_CONFLICT', 'Mã khoản chi phí đã dùng cho nội dung khác');
+      await this.ao.recordAudit({
+        action: 'goods_receipt.cost_add_replay',
+        resourceType: 'goods_receipt',
+        resourceId: id,
+        after: { entry_id: dup.id },
+      });
+      return this.wire(before);
+    }
     if (before.version !== b.version) throw versionConflict(before.version);
     if (before.status === 'CANCELLED')
       throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu đã hủy không thêm chi phí được', { status: before.status });
     const type = await this.tx.landedCostType.findUnique({ where: { code: b.type_code } });
     if (!type || type.archivedAt) throw invalid('Không tìm thấy loại chi phí nhập', { field: 'type_code' });
     const method = b.method ?? type.defaultMethod;
+    if (b.manual_shares?.length && method !== 'MANUAL')
+      throw invalid('Số tiền theo dòng chỉ dùng với cách phân bổ "chỉ định tay"', { field: 'manual_shares' });
     if (before.status === 'DRAFT' && b.manual_shares?.length)
       throw invalid('Phiếu tạm: số tiền chỉ định tay ghi khi hoàn thành phiếu', { field: 'manual_shares' });
-    const entryId = uuidv7();
+    if (
+      before.status === 'DRAFT' &&
+      method === 'VALUE' &&
+      before.lines.some((l) => l.qcResult !== 'FAIL' && l.invoicePricePerKg == null && l.invoicePricePerUnit == null)
+    )
+      throw invalid('Có dòng chưa có giá nhập — không phân bổ theo giá trị được; chọn cách khác hoặc nhập giá trước', {
+        field: 'method',
+      });
+    const entryId = b.entry_id;
     await this.tx.landedCostEntry.create({
       data: {
         id: entryId,

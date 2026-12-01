@@ -9900,7 +9900,7 @@ paths:
       operationId: getAdminLandedCostTypes
       tags: [inventory]
       summary: 'Các loại chi phí nhập (cước xe lạnh, bốc xếp…)'
-      x-permission: 'purchase_price:read'
+      x-permission: 'purchase_price:write'
       x-spec-ref: '§21.3.5'
       x-detail-cp: CP05
       parameters:
@@ -12644,13 +12644,17 @@ components:
                       maximum: 1000000000000
     ReceiptCostRequest:
       type: object
-      required: [version, type_code, amount]
+      required: [version, entry_id, type_code, amount]
       additionalProperties: false
       properties:
         version:
           type: integer
           minimum: 0
           maximum: 2000000000
+        entry_id:
+          type: string
+          format: uuid
+          description: 'id khoản do máy khách sinh — gửi lại cùng id (bấm hai lần, mất mạng) trả kết quả cũ, không ghi trùng'
         type_code:
           type: string
           pattern: ^[A-Z][A-Z0-9_]{0,31}$

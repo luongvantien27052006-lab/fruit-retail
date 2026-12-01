@@ -67,7 +67,8 @@ export function allocateCost(
       out.set(b, BigInt(m.amount));
     }
     const sum = [...out.values()].reduce((s, x) => s + x, 0n);
-    if (sum !== amount) throw bad(`Tổng chỉ định tay (${sum}) phải đúng bằng số tiền khoản (${amount})`);
+    // không in số tiền: người ghi giá chưa chắc có quyền xem giá (review bảo mật lát 3)
+    if (sum !== amount) throw bad('Tổng số tiền chỉ định tay phải đúng bằng số tiền của khoản chi phí');
     return out;
   }
   const w = targets.map((t) => ({

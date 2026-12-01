@@ -62,7 +62,7 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
     return r.body as Body;
   };
   const addCost = (r: Body, body: Record<string, unknown>, c: Client = e.master) =>
-    c.post(`/admin/receipts/${r.id}/costs`, { version: r.version, ...body });
+    c.post(`/admin/receipts/${r.id}/costs`, { version: r.version, entry_id: randomUUID(), ...body });
   const complete = (r: Body, body: Record<string, unknown> = {}) =>
     e.master.post(`/admin/receipts/${r.id}/complete`, { version: r.version, ...body });
   const batchRow = async (id: string) =>
@@ -138,8 +138,22 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
 
   it('theo giá trị khi có lô chờ giá ⇒ từ chối; chỉ định tay phải đủ số tiền; xóa chi phí của phiếu tạm', async () => {
     let r = await receipt([line(10000, { invoice_price_per_kg: 40000 }), line(5000)]);
-    r = (await addCost(r, { type_code: 'KIEM_DICH', amount: 90000, method: 'VALUE' })).body as Body;
-    expect(err(await complete(r))).toEqual([400, 'INVALID_REQUEST']);
+    // theo giá trị khi có dòng chưa giá ⇒ từ chối ngay lúc thêm
+    expect(err(await addCost(r, { type_code: 'KIEM_DICH', amount: 90000, method: 'VALUE' }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    // số tiền theo dòng chỉ dùng với chỉ định tay
+    expect(
+      err(
+        await addCost(r, {
+          type_code: 'KIEM_DICH',
+          amount: 90000,
+          manual_shares: [{ line_id: r.lines[0]?.id, amount: 1 }],
+        }),
+      ),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    r = (await addCost(r, { type_code: 'KIEM_DICH', amount: 90000, method: 'EQUAL' })).body as Body;
     const entry = r.costs[0]?.['id'] as string;
     const rm = await e.master.delete(`/admin/receipts/${r.id}/costs/${entry}?version=${r.version}`);
     expect(rm.status).toBe(200);
@@ -282,5 +296,69 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
     const [bv] = await e.db.q(`SELECT version FROM core.inventory_batches WHERE id = $1`, [b]);
     const set = await e.master.post(`/admin/batches/${b}/cost`, { version: bv?.['version'], price_per_kg: 10000 });
     expect(err(set)).toEqual([409, 'INVALID_STATE_TRANSITION']);
+  });
+
+  it('gửi lại cùng khoản chi phí đến muộn (bấm hai lần) ⇒ không ghi trùng; cùng mã khác nội dung ⇒ 409', async () => {
+    const d = (await complete(await receipt([line(8000, { invoice_price_per_kg: 30000 })]))).body as Body;
+    const b = d.lines[0]?.batch?.id as string;
+    const entryId = randomUUID();
+    const body = { version: d.version, entry_id: entryId, type_code: 'PHI_CHO', amount: 40000 };
+    const [x, y] = await Promise.all([
+      e.master.post(`/admin/receipts/${d.id}/costs`, body),
+      e.master.post(`/admin/receipts/${d.id}/costs`, body),
+    ]);
+    expect([x.status, y.status]).toEqual([200, 200]);
+    expect(await batchRow(b)).toMatchObject({ landed: 40000 });
+    expect((await moves(b)).filter((m) => m['t'] === 'COST_ADJUST')).toHaveLength(1);
+    const other = await e.master.post(`/admin/receipts/${d.id}/costs`, { ...body, amount: 1 });
+    expect(err(other)).toEqual([409, 'IDEMPOTENCY_CONFLICT']);
+  });
+
+  it('nhập giá lô: quyền cấp riêng theo cửa hàng không sửa lô nơi khác; trả lời không lộ giá khi không có quyền xem giá', async () => {
+    const sm = await e.storeManager({ grants: ['batch:cost_write'] });
+    const loc = randomUUID();
+    await e.db.q(
+      `INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'STORAGE', 'KHO', 'Kho')`,
+      [loc, sm.storeId],
+    );
+    const own = (
+      await complete(
+        (await e.master.post('/admin/receipts', { supplier_id: supplierId, location_id: loc, lines: [line(2000)] }))
+          .body as Body,
+      )
+    ).body as Body;
+    const far = (await complete(await receipt([line(2000)]))).body as Body;
+    const bOwn = own.lines[0]?.batch?.id as string;
+    const bFar = far.lines[0]?.batch?.id as string;
+    const ver = async (id: string) =>
+      (await e.db.q(`SELECT version FROM core.inventory_batches WHERE id = $1`, [id]))[0]?.['version'] as number;
+    expect(err(await sm.post(`/admin/batches/${bFar}/cost`, { version: await ver(bFar), price_per_kg: 9000 }))).toEqual(
+      [404, 'RESOURCE_NOT_FOUND'],
+    );
+    const ok = await sm.post(`/admin/batches/${bOwn}/cost`, { version: await ver(bOwn), price_per_kg: 9000 });
+    expect(ok.status).toBe(200);
+    expect(ok.body).not.toHaveProperty('invoice_amount');
+    expect(ok.body).not.toHaveProperty('landed_extra_amount');
+  });
+
+  it('nhập giá lô rồi hủy phiếu (chưa bán) ⇒ hủy được, đảo cả điều chỉnh giá vốn; chia theo số thùng', async () => {
+    let r = await receipt([line(3000, { containers: 3 }), line(3000, { containers: 1 })]);
+    r = (await addCost(r, { type_code: 'BOC_XEP', amount: 4000, method: 'CONTAINERS' })).body as Body;
+    const d = (await complete(r)).body as Body;
+    const [b1, b2] = d.lines.map((l) => l.batch?.id as string);
+    expect([(await batchRow(b1 as string))?.['landed'], (await batchRow(b2 as string))?.['landed']]).toEqual([
+      3000, 1000,
+    ]);
+    const [bv] = await e.db.q(`SELECT version FROM core.inventory_batches WHERE id = $1`, [b1]);
+    expect(
+      (await e.master.post(`/admin/batches/${b1}/cost`, { version: bv?.['version'], price_per_kg: 20000 })).status,
+    ).toBe(200);
+    const c = await e.master.post(`/admin/receipts/${d.id}/cancel`, { version: d.version, reason: 'Nhập nhầm' });
+    expect(c.status).toBe(200);
+    const [sum] = await e.db.q(
+      `SELECT COALESCE(sum(cost_amount), 0)::int AS s FROM core.stock_movements WHERE batch_id = $1`,
+      [b1],
+    );
+    expect(sum).toEqual({ s: 0 });
   });
 });

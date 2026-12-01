@@ -7,6 +7,7 @@ import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
 import type { RequestStore } from '../common/request-context';
 import { escapeLike } from '../catalog/catalog-rules';
+import { ScopeService } from '../common/scope.service';
 import type { Prisma } from '../generated/prisma/client';
 import { vnDay } from './purchasing-db';
 import { ReceiptsService } from './receipts.service';
@@ -40,6 +41,7 @@ export class BatchesService {
     @Inject(TransactionHost) private readonly txHost: Tx,
     private readonly ao: AuditOutboxService,
     private readonly receipts: ReceiptsService,
+    private readonly scope: ScopeService,
     private readonly cls: ClsService<RequestStore>,
   ) {}
 
@@ -140,6 +142,12 @@ export class BatchesService {
     });
     const locationId = batch.receiptLine?.receipt.locationId ?? first?.locationId;
     if (!locationId) throw new AppError('INVALID_STATE_TRANSITION', 'Lô chưa nhập kho — không có nơi ghi giá vốn');
+    // phạm vi theo mã quyền (ADR-024): quyền cấp riêng phạm vi cửa hàng / kho không sửa được lô nơi khác
+    const loc = await this.tx.location.findUniqueOrThrow({
+      where: { id: locationId },
+      select: { storeId: true, warehouseId: true },
+    });
+    if (!(await this.scope.hasLocation('batch:cost_write', loc))) throw notFound();
     let delta: bigint;
     let sold = false;
     if (old == null) {
@@ -194,7 +202,7 @@ export class BatchesService {
       after: { invoice_amount: amount.toString(), cost_adjust: delta.toString(), sold_before_change: sold },
     });
     const after = await this.tx.inventoryBatch.findUniqueOrThrow({ where: { id }, include: BATCH_INCLUDE });
-    return wire(after, true);
+    return wire(after, p.permissions.has('purchase_price:read'));
   }
 }
 

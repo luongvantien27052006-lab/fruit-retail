@@ -15302,24 +15302,36 @@ components:
         device_proof:
           $ref: '#/components/schemas/DeviceProof'
     PosEnrollmentCodeRequest:
-      type: object
-      required: [store_id]
-      additionalProperties: false
-      properties:
-        store_id:
-          type: string
-          format: uuid
+      description: 'Nơi đặt máy: đúng một trong cửa hàng (store_id) / kho tổng (warehouse_id — máy tính bảng nhận hàng, CP05 NC-42).'
+      oneOf:
+        - type: object
+          required: [store_id]
+          additionalProperties: false
+          properties:
+            store_id:
+              type: string
+              format: uuid
+        - type: object
+          required: [warehouse_id]
+          additionalProperties: false
+          properties:
+            warehouse_id:
+              type: string
+              format: uuid
     PosEnrollmentCodeResponse:
       type: object
       description: Mã rõ chỉ trả một lần (server chỉ lưu SHA-256); dùng một lần, hạn 30 phút.
-      required: [id, store_id, code, expires_at]
+      required: [id, store_id, warehouse_id, code, expires_at]
       additionalProperties: false
       properties:
         id:
           type: string
           format: uuid
         store_id:
-          type: string
+          type: [string, 'null']
+          format: uuid
+        warehouse_id:
+          type: [string, 'null']
           format: uuid
         code:
           type: string
@@ -15351,6 +15363,7 @@ components:
         [
           id,
           store_id,
+          warehouse_id,
           register_id,
           name,
           platform,
@@ -15367,8 +15380,13 @@ components:
           type: string
           format: uuid
         store_id:
-          type: string
+          type: [string, 'null']
           format: uuid
+          description: 'máy đặt ở cửa hàng (NULL khi đặt ở kho tổng)'
+        warehouse_id:
+          type: [string, 'null']
+          format: uuid
+          description: 'máy tính bảng đặt ở kho tổng (CP05 NC-42)'
         register_id:
           type: [string, 'null']
           format: uuid

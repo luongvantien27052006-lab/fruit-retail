@@ -18,7 +18,11 @@ const ActivateBody = z
   })
   .strict();
 const RevokeBody = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
-const EnrollmentBody = z.object({ store_id: z.string().uuid() }).strict();
+/** nơi đặt máy: đúng một trong cửa hàng / kho tổng (CP05 NC-42 — máy tính bảng nhận hàng ở kho tổng) */
+const EnrollmentBody = z.union([
+  z.object({ store_id: z.string().uuid() }).strict(),
+  z.object({ warehouse_id: z.string().uuid() }).strict(),
+]);
 
 /** /v1/admin/pos-devices — kích hoạt/thu hồi thiết bị POS (SEC3), quyền `device:write` theo phạm vi cửa hàng. */
 @Controller('admin/pos-devices')
@@ -45,7 +49,7 @@ export class PosDeviceController {
   @Post('enrollment-codes')
   @HttpCode(201)
   createEnrollmentCode(@Body(new ZodPipe(EnrollmentBody)) b: z.infer<typeof EnrollmentBody>) {
-    return this.devices.createEnrollmentCode(this.principal(), b.store_id);
+    return this.devices.createEnrollmentCode(this.principal(), b);
   }
 
   @RequirePermission('device:write', { scope: 'store' })

@@ -875,7 +875,7 @@ describe('auth nhân viên POS + thiết bị (CP03 lát 4)', () => {
         db2.id,
         Buffer.from(enrollmentCodeHash(fresh)),
       ]),
-    ).rejects.toThrow(/cùng cửa hàng/);
+    ).rejects.toThrow(/cùng nơi đặt máy/);
     await expect(
       rows(
         `INSERT INTO core.pos_enrollment_codes (id, store_id, code_hash, created_by, created_at, expires_at)

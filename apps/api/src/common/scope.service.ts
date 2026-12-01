@@ -40,6 +40,8 @@ export class ScopeService {
       const on = p.posStoreId;
       s = s === 'ALL' || s.has(on) ? new Set([on]) : new Set();
     }
+    // máy đặt ở kho tổng ⇒ không thao tác cửa hàng nào
+    if (p.posWarehouseId) s = new Set();
     cache.set(permission, s);
     this.cls.set('scopeCache', cache);
     return s;
@@ -63,9 +65,14 @@ export class ScopeService {
     const cache = this.cls.get('scopeCache') ?? new Map<string, StoreScope>();
     const hit = cache.get(key);
     if (hit) return hit;
-    const s: StoreScope = p.permissions.has(permission)
+    let s: StoreScope = p.permissions.has(permission)
       ? await warehouseScope(this.txHost.tx, p.userId, permission)
       : new Set();
+    // máy đặt ở kho tổng ⇒ chỉ đúng kho đó (giao với phạm vi theo vai trò)
+    if (p.posWarehouseId) {
+      const on = p.posWarehouseId;
+      s = s === 'ALL' || s.has(on) ? new Set([on]) : new Set();
+    }
     cache.set(key, s);
     this.cls.set('scopeCache', cache);
     return s;

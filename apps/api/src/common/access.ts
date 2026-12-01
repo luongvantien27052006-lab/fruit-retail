@@ -89,6 +89,8 @@ export interface Principal {
   posDeviceId?: string;
   /** nhân viên trên máy POS: cửa hàng của thiết bị — phạm vi mọi mã quyền thu về cửa hàng này */
   posStoreId?: string;
+  /** nhân viên trên máy tính bảng đặt ở kho tổng (CP05 NC-42): phạm vi thu về kho này, không thao tác cửa hàng */
+  posWarehouseId?: string;
   /** phương thức xác thực của phiên (đọc từ DB): pwd, otp, rcv */
   amr: readonly string[];
   /** Master/Viewer đã qua 2FA trong phiên này (amr có otp hoặc rcv); STAFF/CUSTOMER luôn true */

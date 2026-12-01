@@ -63,7 +63,7 @@ export class StaffAuthService {
         user: { select: { type: true, pinHash: true } },
       },
     });
-    const allowed = staff ? await this.allowedOnStore(staff.userId, device.storeId) : false;
+    const allowed = staff ? await this.allowedOnDevice(staff.userId, device) : false;
     if (!staff || staff.user.type !== 'STAFF' || !staff.user.pinHash || hasLeft(staff.leftAt) || !allowed) {
       // cùng thời gian (Argon2 giả) + cùng lỗi với sai PIN: không dò được mã NV nào tồn tại / thuộc cửa hàng nào
       try {
@@ -132,7 +132,7 @@ export class StaffAuthService {
       },
       async () => {
         // kiểm lại trong transaction (vai trò có thể vừa bị thu hồi)
-        if (!(await this.allowedOnStore(staff.userId, device.storeId))) throw invalidPin();
+        if (!(await this.allowedOnDevice(staff.userId, device))) throw invalidPin();
         await this.attempts.clearFailures(staff.userId, true, { source: deviceSource(device.id) });
         const pair = await this.createSession(staff.userId, device);
         await this.attempts.log(staff.userId, 'SUCCESS', identifierHash);
@@ -145,8 +145,8 @@ export class StaffAuthService {
     );
   }
 
-  private allowedOnStore(userId: string, storeId: string): Promise<boolean> {
-    return staffAllowedOnStore(this.tx, userId, storeId);
+  private allowedOnDevice(userId: string, owner: DeviceOwner): Promise<boolean> {
+    return staffAllowedOnDevice(this.tx, userId, owner);
   }
 
   private async createSession(userId: string, device: VerifiedDevice): Promise<TokenPair> {
@@ -183,13 +183,32 @@ export class StaffAuthService {
   }
 }
 
-/** Nhân viên có vai trò còn hiệu lực phạm vi ALL hoặc đúng cửa hàng của thiết bị (đăng nhập PIN + refresh — L2). */
-export async function staffAllowedOnStore(tx: Tx['tx'], userId: string, storeId: string): Promise<boolean> {
-  // cửa hàng ngừng hoạt động / lưu trữ ⇒ không ai đăng nhập được trên máy của cửa hàng đó (ADR-024)
-  const store = await tx.store.findUnique({ where: { id: storeId }, select: { status: true, archivedAt: true } });
-  if (!store || store.status !== 'ACTIVE' || store.archivedAt) return false;
+/** Nơi đặt thiết bị: đúng một trong cửa hàng / kho tổng (CP05 NC-42 — máy tính bảng nhận hàng ở kho tổng) */
+export interface DeviceOwner {
+  storeId: string | null;
+  warehouseId: string | null;
+}
+
+/**
+ * Nhân viên có vai trò còn hiệu lực phạm vi ALL hoặc đúng NƠI ĐẶT thiết bị (cửa hàng / kho tổng) — đăng nhập PIN + refresh
+ * (L2). Cửa hàng ngừng / lưu trữ, kho tổng lưu trữ ⇒ không ai đăng nhập được trên máy đặt ở đó (ADR-024).
+ */
+export async function staffAllowedOnDevice(tx: Tx['tx'], userId: string, owner: DeviceOwner): Promise<boolean> {
+  let scope: { scopeType: 'STORE' | 'WAREHOUSE'; scopeId: string };
+  if (owner.storeId) {
+    const store = await tx.store.findUnique({
+      where: { id: owner.storeId },
+      select: { status: true, archivedAt: true },
+    });
+    if (!store || store.status !== 'ACTIVE' || store.archivedAt) return false;
+    scope = { scopeType: 'STORE', scopeId: owner.storeId };
+  } else if (owner.warehouseId) {
+    const wh = await tx.warehouse.findUnique({ where: { id: owner.warehouseId }, select: { archivedAt: true } });
+    if (!wh || wh.archivedAt) return false;
+    scope = { scopeType: 'WAREHOUSE', scopeId: owner.warehouseId };
+  } else return false;
   const n = await tx.userRoleAssignment.count({
-    where: { userId, revokedAt: null, OR: [{ scopeType: 'ALL' }, { scopeType: 'STORE', scopeId: storeId }] },
+    where: { userId, revokedAt: null, OR: [{ scopeType: 'ALL' }, scope] },
   });
   return n > 0;
 }

@@ -48,7 +48,14 @@ export class PrincipalResolver implements PrincipalResolverPort {
         expiresAt: true,
         revokedAt: true,
         posDeviceId: true,
-        posDevice: { select: { storeId: true, store: { select: { status: true, archivedAt: true } } } },
+        posDevice: {
+          select: {
+            storeId: true,
+            warehouseId: true,
+            store: { select: { status: true, archivedAt: true } },
+            warehouse: { select: { archivedAt: true } },
+          },
+        },
         user: { select: { status: true, type: true, staff: { select: { leftAt: true } } } },
       },
     });
@@ -69,15 +76,22 @@ export class PrincipalResolver implements PrincipalResolverPort {
     // Nhân viên trên máy POS: chỉ vai trò / quyền cấp riêng phạm vi ALL hoặc ĐÚNG cửa hàng của thiết bị có hiệu lực
     // trong phiên này (ADR-024; kiểm thử lát 4 ghi nhận 8): mất vai trò ở cửa hàng ⇒ phiên chết ngay, không chờ refresh;
     // vai trò ở cửa hàng khác không mang quyền sang máy này. Cửa hàng ngừng hoạt động ⇒ phiên chết.
-    const storeId = s.userType === 'STAFF' ? s.posDevice?.storeId : undefined;
+    // Máy đặt ở KHO TỔNG (CP05 NC-42): như trên nhưng theo phạm vi WAREHOUSE của đúng kho đó; kho lưu trữ ⇒ phiên chết.
+    const storeId = s.userType === 'STAFF' ? (s.posDevice?.storeId ?? undefined) : undefined;
+    const warehouseId = s.userType === 'STAFF' ? (s.posDevice?.warehouseId ?? undefined) : undefined;
     if (s.userType === 'STAFF') {
       const st = s.posDevice?.store;
-      if (!storeId || !st || st.status !== 'ACTIVE' || st.archivedAt)
-        throw new AppError('SESSION_REVOKED', 'Cửa hàng của thiết bị không còn hoạt động — đăng nhập lại');
+      const wh = s.posDevice?.warehouse;
+      const storeOk = !!storeId && !!st && st.status === 'ACTIVE' && !st.archivedAt;
+      const whOk = !storeId && !!warehouseId && !!wh && !wh.archivedAt;
+      if (!storeOk && !whOk)
+        throw new AppError('SESSION_REVOKED', 'Nơi đặt thiết bị không còn hoạt động — đăng nhập lại');
     }
     const inScope = storeId
       ? { OR: [{ scopeType: 'ALL' as const }, { scopeType: 'STORE' as const, scopeId: storeId }] }
-      : {};
+      : warehouseId
+        ? { OR: [{ scopeType: 'ALL' as const }, { scopeType: 'WAREHOUSE' as const, scopeId: warehouseId }] }
+        : {};
     const [roles, grants, profiles] = await Promise.all([
       tx.userRoleAssignment.findMany({
         where: { userId: s.userId, revokedAt: null, ...inScope },
@@ -113,6 +127,7 @@ export class PrincipalResolver implements PrincipalResolverPort {
       roles: new Set(roleList),
       ...(profile ? { viewerProfileId: profile } : {}),
       ...(storeId ? { posStoreId: storeId } : {}),
+      ...(warehouseId ? { posWarehouseId: warehouseId } : {}),
       ...(roleList[0] ? { role: roleList[0] } : {}),
       ...(s.posDeviceId ? { posDeviceId: s.posDeviceId } : {}),
       amr: s.amr,

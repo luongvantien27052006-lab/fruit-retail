@@ -12,7 +12,7 @@ import type { RequestStore } from '../common/request-context';
 import { AuthAttempts, bumpTrust, challengeInvalid, otpInvalid } from './auth-attempts';
 import { type DeviceProof, refreshBinding } from './device-proof';
 import { PosDeviceService } from './pos-device.service';
-import { hasLeft, staffAllowedOnStore } from './staff-auth.service';
+import { hasLeft, staffAllowedOnDevice } from './staff-auth.service';
 import { ARGON_PROFILES, dummyHash, hashSecret, MAX_SECRET_LEN, verifySecret, withArgonSlot } from './password';
 import { PiiCipher, totpAad } from './pii-cipher';
 import {
@@ -357,7 +357,7 @@ export class AuthService {
       const dev = await this.devices.verifyProof('refresh', refreshBinding(refreshToken), proof);
       // L2: nghỉ việc / mất vai trò ở cửa hàng của thiết bị ⇒ không gia hạn token (phiên hết hiệu lực theo access 15 phút)
       const st = await this.tx.staff.findUnique({ where: { userId: s.userId }, select: { leftAt: true } });
-      if (!st || hasLeft(st.leftAt) || !(await staffAllowedOnStore(this.tx, s.userId, dev.storeId)))
+      if (!st || hasLeft(st.leftAt) || !(await staffAllowedOnDevice(this.tx, s.userId, dev)))
         throw new AppError('SESSION_REVOKED', 'Nhân viên không còn được làm việc trên thiết bị này — đăng nhập lại');
     }
     if (rt.usedAt) {

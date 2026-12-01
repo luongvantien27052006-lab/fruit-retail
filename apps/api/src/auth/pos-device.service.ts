@@ -36,10 +36,15 @@ export const MAX_LIVE_ENROLLMENT_CODES = 10;
 const DEVICE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const REVOKE_RETRIES = 3;
 
+/** Thiết bị đã xác minh + nơi đặt máy (cửa hàng hoặc kho tổng — CP05 NC-42) */
 export interface VerifiedDevice {
   id: string;
-  storeId: string;
+  storeId: string | null;
+  warehouseId: string | null;
 }
+/** Nơi đặt máy khi tạo mã ghi danh: đúng một trong hai */
+export type DeviceOwnerInput =
+  { store_id: string; warehouse_id?: undefined } | { warehouse_id: string; store_id?: undefined };
 
 const proofInvalid = () =>
   new AppError(
@@ -100,27 +105,44 @@ export class PosDeviceService {
     this.checkProof(publicKey, 'register', id, `${enrollment}\n${b.public_key}`, b.device_proof);
     // M1: chỉ máy có mã ghi danh (người quản trị vừa tạo cho đúng cửa hàng) mới vào được hàng chờ. Khóa dòng mã ⇒ hai
     // máy dùng cùng mã song song: máy sau thấy mã đã dùng. Sai / đã dùng / hết hạn / cửa hàng ngừng: cùng một lỗi.
-    const [ec] = await this.tx.$queryRaw<{ id: string; store_id: string; usable: boolean }[]>`
-      SELECT id, store_id, (used_at IS NULL AND expires_at > now()) AS usable
+    const [ec] = await this.tx.$queryRaw<
+      { id: string; store_id: string | null; warehouse_id: string | null; usable: boolean }[]
+    >`
+      SELECT id, store_id, warehouse_id, (used_at IS NULL AND expires_at > now()) AS usable
       FROM core.pos_enrollment_codes WHERE code_hash = ${Buffer.from(enrollmentCodeHash(enrollment))} FOR UPDATE`;
     if (!ec?.usable) throw enrollmentInvalid();
-    const store = await this.tx.store.findUnique({
-      where: { id: ec.store_id },
-      select: { id: true, status: true, archivedAt: true },
-    });
-    if (!store || store.status !== 'ACTIVE' || store.archivedAt) throw enrollmentInvalid();
-    // tuần tự hóa đăng ký theo cửa hàng để trần hàng chờ không bị vượt khi gửi song song
-    await this.tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('pos-register:' || ${store.id}, 0))`;
+    // nơi đặt máy (cửa hàng đang hoạt động hoặc kho tổng chưa lưu trữ) — không hợp lệ: cùng lỗi với mã sai
+    let ownerId: string;
+    if (ec.store_id) {
+      const store = await this.tx.store.findUnique({
+        where: { id: ec.store_id },
+        select: { id: true, status: true, archivedAt: true },
+      });
+      if (!store || store.status !== 'ACTIVE' || store.archivedAt) throw enrollmentInvalid();
+      ownerId = store.id;
+    } else {
+      const wh = ec.warehouse_id
+        ? await this.tx.warehouse.findUnique({ where: { id: ec.warehouse_id }, select: { id: true, archivedAt: true } })
+        : null;
+      if (!wh || wh.archivedAt) throw enrollmentInvalid();
+      ownerId = wh.id;
+    }
+    const owner = ec.store_id ? { storeId: ownerId } : { warehouseId: ownerId };
+    // tuần tự hóa đăng ký theo nơi đặt máy để trần hàng chờ không bị vượt khi gửi song song
+    await this.tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('pos-register:' || ${ownerId}, 0))`;
     const pending = await this.tx.posDevice.count({
-      where: { storeId: store.id, status: 'PENDING', registeredAt: { gt: pendingCutoff() } },
+      where: { ...owner, status: 'PENDING', registeredAt: { gt: pendingCutoff() } },
     });
     if (pending >= MAX_PENDING_PER_STORE)
-      throw new AppError('RATE_LIMITED', 'Cửa hàng có quá nhiều thiết bị chờ kích hoạt — kích hoạt hoặc từ chối bớt');
+      throw new AppError(
+        'RATE_LIMITED',
+        'Nơi đặt máy có quá nhiều thiết bị chờ kích hoạt — kích hoạt hoặc từ chối bớt',
+      );
     const fingerprint = fingerprintOf(publicKey);
     // L3: hai máy chờ cùng mã ghép đôi trong một cửa hàng ⇒ người kích hoạt có thể nhầm — từ chối máy sau
     const code = pairingCode(fingerprint);
     const waiting = await this.tx.posDevice.findMany({
-      where: { storeId: store.id, status: 'PENDING', registeredAt: { gt: pendingCutoff() } },
+      where: { ...owner, status: 'PENDING', registeredAt: { gt: pendingCutoff() } },
       select: { fingerprint: true },
     });
     if (waiting.some((w) => pairingCode(w.fingerprint) === code))
@@ -131,7 +153,7 @@ export class PosDeviceService {
     try {
       // lỗi trùng làm hỏng transaction của request — không sao: ném 409 ngay, interceptor rollback
       await this.tx.posDevice.create({
-        data: { id, storeId: store.id, name: b.name, platform: b.platform, publicKey, fingerprint },
+        data: { id, ...owner, name: b.name, platform: b.platform, publicKey, fingerprint },
         select: { id: true },
       });
     } catch (e) {
@@ -150,7 +172,8 @@ export class PosDeviceService {
       resourceType: 'pos_device',
       resourceId: id,
       after: {
-        store_id: store.id,
+        store_id: ec.store_id,
+        warehouse_id: ec.warehouse_id,
         name: b.name,
         platform: b.platform,
         pairing_code: pairingCode(fingerprint),
@@ -171,45 +194,74 @@ export class PosDeviceService {
    * Tạo mã ghi danh cho một cửa hàng trong phạm vi của người gọi (ngoài phạm vi ⇒ 404). Mã rõ chỉ trả MỘT lần trong
    * response; DB và audit chỉ giữ SHA-256 / id. Tối đa MAX_LIVE_ENROLLMENT_CODES mã còn dùng được mỗi cửa hàng.
    */
-  async createEnrollmentCode(p: Principal, storeId: string) {
-    const scope = await this.scope.stores('device:write');
-    if (scope !== 'ALL' && !scope.has(storeId)) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy cửa hàng');
-    const store = await this.tx.store.findUnique({
-      where: { id: storeId },
-      select: { id: true, status: true, archivedAt: true },
-    });
-    if (!store) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy cửa hàng');
-    if (store.status !== 'ACTIVE' || store.archivedAt)
-      throw new AppError('INVALID_STATE_TRANSITION', 'Cửa hàng không hoạt động');
-    await this.tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('pos-enroll:' || ${store.id}, 0))`;
+  async createEnrollmentCode(p: Principal, target: DeviceOwnerInput) {
+    let ownerId: string;
+    if (target.store_id !== undefined) {
+      const scope = await this.scope.stores('device:write');
+      if (scope !== 'ALL' && !scope.has(target.store_id))
+        throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy cửa hàng');
+      const store = await this.tx.store.findUnique({
+        where: { id: target.store_id },
+        select: { id: true, status: true, archivedAt: true },
+      });
+      if (!store) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy cửa hàng');
+      if (store.status !== 'ACTIVE' || store.archivedAt)
+        throw new AppError('INVALID_STATE_TRANSITION', 'Cửa hàng không hoạt động');
+      ownerId = store.id;
+    } else {
+      // kho tổng: phạm vi kho theo mã quyền (Master: toàn chuỗi)
+      const scope = await this.scope.warehouses('device:write');
+      if (scope !== 'ALL' && !scope.has(target.warehouse_id))
+        throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy kho tổng');
+      const wh = await this.tx.warehouse.findUnique({
+        where: { id: target.warehouse_id },
+        select: { id: true, archivedAt: true },
+      });
+      if (!wh) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy kho tổng');
+      if (wh.archivedAt) throw new AppError('INVALID_STATE_TRANSITION', 'Kho tổng đã lưu trữ');
+      ownerId = wh.id;
+    }
+    const owner = target.store_id !== undefined ? { storeId: ownerId } : { warehouseId: ownerId };
+    await this.tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('pos-enroll:' || ${ownerId}, 0))`;
     const live = await this.tx.posEnrollmentCode.count({
-      where: { storeId: store.id, usedAt: null, expiresAt: { gt: new Date() } },
+      where: { ...owner, usedAt: null, expiresAt: { gt: new Date() } },
     });
     if (live >= MAX_LIVE_ENROLLMENT_CODES)
-      throw new AppError('RATE_LIMITED', 'Cửa hàng đã có nhiều mã ghi danh chưa dùng — dùng hết hoặc chờ hết hạn');
+      throw new AppError('RATE_LIMITED', 'Nơi đặt máy đã có nhiều mã ghi danh chưa dùng — dùng hết hoặc chờ hết hạn');
+    const storeCol = target.store_id ?? null;
+    const whCol = target.warehouse_id ?? null;
     const id = uuidv7();
     const plain = newEnrollmentCode();
     // hạn theo đồng hồ DB (created_at do trigger đặt bằng now()) ⇒ CHECK hạn ≤ 1 giờ không phụ thuộc đồng hồ app
     await this.tx.$executeRaw`
-      INSERT INTO core.pos_enrollment_codes (id, store_id, code_hash, created_by, expires_at)
-      VALUES (${id}::uuid, ${store.id}::uuid, ${Buffer.from(enrollmentCodeHash(plain))}, ${p.userId}::uuid,
+      INSERT INTO core.pos_enrollment_codes (id, store_id, warehouse_id, code_hash, created_by, expires_at)
+      VALUES (${id}::uuid, ${storeCol}::uuid, ${whCol}::uuid, ${Buffer.from(enrollmentCodeHash(plain))}, ${p.userId}::uuid,
               now() + make_interval(secs => ${ENROLLMENT_TTL_S}))`;
     const row = await this.tx.posEnrollmentCode.findUniqueOrThrow({ where: { id }, select: { expiresAt: true } });
     await this.ao.recordAudit({
       action: 'pos_device.enrollment_code.create',
       resourceType: 'pos_enrollment_code',
       resourceId: id,
-      after: { store_id: store.id, expires_at: row.expiresAt.toISOString() },
+      after: { store_id: storeCol, warehouse_id: whCol, expires_at: row.expiresAt.toISOString() },
     });
-    return { id, store_id: store.id, code: plain, expires_at: row.expiresAt.toISOString() };
+    return { id, store_id: storeCol, warehouse_id: whCol, code: plain, expires_at: row.expiresAt.toISOString() };
   }
 
   async list(p: Principal, status?: 'PENDING' | 'ACTIVE' | 'REVOKED') {
-    const scope = await this.scope.stores('device:write');
-    if (scope !== 'ALL' && scope.size === 0) return { items: [] };
+    const [scope, whs] = await Promise.all([this.scope.stores('device:write'), this.scope.warehouses('device:write')]);
+    if (scope !== 'ALL' && scope.size === 0 && whs !== 'ALL' && whs.size === 0) return { items: [] };
+    const owners =
+      scope === 'ALL' && whs === 'ALL'
+        ? {}
+        : {
+            OR: [
+              scope === 'ALL' ? { storeId: { not: null } } : { storeId: { in: [...scope] } },
+              whs === 'ALL' ? { warehouseId: { not: null } } : { warehouseId: { in: [...whs] } },
+            ],
+          };
     const rows = await this.tx.posDevice.findMany({
       where: {
-        ...(scope === 'ALL' ? {} : { storeId: { in: [...scope] } }),
+        ...owners,
         // mặc định ẩn REVOKED (rác/đã thu hồi không đẩy máy đang dùng ra khỏi 200 dòng); lọc status=REVOKED để xem
         ...(status ? { status } : { status: { in: ['PENDING', 'ACTIVE'] } }),
         // hàng chờ hết hạn không bao giờ hiện (L4)
@@ -231,10 +283,19 @@ export class PosDeviceService {
       );
     // FOR SHARE: "lưu trữ / ngừng cửa hàng" (FOR NO KEY UPDATE + đếm máy ACTIVE) chờ lần kích hoạt này xong rồi đếm lại
     // (review TS lát 4 C1). Thứ tự khóa: pos_devices → stores → registers (ERD §6.2)
-    const [store] = await this.tx.$queryRaw<{ status: string; archived: boolean }[]>`
-      SELECT status::text, archived_at IS NOT NULL AS archived FROM core.stores WHERE id = ${d.storeId}::uuid FOR SHARE`;
-    if (!store || store.status !== 'ACTIVE' || store.archived)
-      throw new AppError('INVALID_STATE_TRANSITION', 'Cửa hàng của thiết bị không hoạt động');
+    if (d.storeId) {
+      const [store] = await this.tx.$queryRaw<{ status: string; archived: boolean }[]>`
+        SELECT status::text, archived_at IS NOT NULL AS archived FROM core.stores WHERE id = ${d.storeId}::uuid FOR SHARE`;
+      if (!store || store.status !== 'ACTIVE' || store.archived)
+        throw new AppError('INVALID_STATE_TRANSITION', 'Cửa hàng của thiết bị không hoạt động');
+    } else {
+      // kho tổng: FOR SHARE chặn lưu trữ kho song song
+      const [wh] = await this.tx.$queryRaw<{ archived: boolean }[]>`
+        SELECT archived_at IS NOT NULL AS archived FROM core.warehouses WHERE id = ${d.warehouseId}::uuid FOR SHARE`;
+      if (!wh || wh.archived) throw new AppError('INVALID_STATE_TRANSITION', 'Kho tổng của thiết bị đã lưu trữ');
+      if (b.register_id)
+        throw new AppError('INVALID_REQUEST', 'Máy đặt ở kho tổng không gắn quầy', { field: 'register_id' });
+    }
     if (d.registeredAt <= pendingCutoff())
       throw new AppError('INVALID_STATE_TRANSITION', 'Yêu cầu đăng ký đã quá 7 ngày — thiết bị đăng ký lại');
     if (normalizePairingCode(b.pairing_code) !== normalizePairingCode(pairingCode(d.fingerprint)))
@@ -318,9 +379,15 @@ export class PosDeviceService {
     if (lockRow) await this.tx.$queryRaw`SELECT id FROM core.pos_devices WHERE id = ${id}::uuid FOR UPDATE`;
     const d = await this.tx.posDevice.findUnique({
       where: { id },
-      select: { id: true, storeId: true, status: true, registeredAt: true, fingerprint: true },
+      select: { id: true, storeId: true, warehouseId: true, status: true, registeredAt: true, fingerprint: true },
     });
-    if (!d || (scope !== 'ALL' && !scope.has(d.storeId))) throw notFound();
+    if (!d) throw notFound();
+    if (d.storeId) {
+      if (scope !== 'ALL' && !scope.has(d.storeId)) throw notFound();
+    } else {
+      const whs = await this.scope.warehouses('device:write');
+      if (!d.warehouseId || (whs !== 'ALL' && !whs.has(d.warehouseId))) throw notFound();
+    }
     return d;
   }
 
@@ -334,7 +401,7 @@ export class PosDeviceService {
     const id = posDeviceIdFrom(this.cls.get('deviceId'));
     const d = await this.tx.posDevice.findUnique({
       where: { id },
-      select: { id: true, storeId: true, status: true, publicKey: true },
+      select: { id: true, storeId: true, warehouseId: true, status: true, publicKey: true },
     });
     if (!d || d.status === 'PENDING') {
       await this.attempts.log(null, 'DEVICE_NOT_ACTIVE', null);
@@ -392,7 +459,7 @@ export class PosDeviceService {
       }
       throw e;
     }
-    return { id: d.id, storeId: d.storeId };
+    return { id: d.id, storeId: d.storeId, warehouseId: d.warehouseId };
   }
 
   private checkProof(publicKey: Uint8Array, purpose: ProofPurpose, id: string, binding: string, proof: DeviceProof) {
@@ -407,6 +474,7 @@ export class PosDeviceService {
 const DEVICE_SELECT = {
   id: true,
   storeId: true,
+  warehouseId: true,
   registerId: true,
   name: true,
   platform: true,
@@ -421,7 +489,8 @@ const DEVICE_SELECT = {
 
 function toWireDevice(d: {
   id: string;
-  storeId: string;
+  storeId: string | null;
+  warehouseId: string | null;
   registerId: string | null;
   name: string;
   platform: string;
@@ -436,6 +505,7 @@ function toWireDevice(d: {
   return {
     id: d.id,
     store_id: d.storeId,
+    warehouse_id: d.warehouseId,
     register_id: d.registerId,
     name: d.name,
     platform: d.platform,

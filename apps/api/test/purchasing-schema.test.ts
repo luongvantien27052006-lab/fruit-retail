@@ -79,13 +79,25 @@ describe('0012_purchasing_ledger', () => {
     }
   };
   let seq = 0;
-  const batch = async (sku = skuId) => {
+  const batch = async (
+    sku = skuId,
+    o: { line?: string; supplier?: string | null; invoice?: number | null; status?: string } = {},
+  ) => {
     const b = id();
     seq++;
     await app(
-      `INSERT INTO core.inventory_batches (id, code, sku_id, supplier_id, received_at, qty_in_g, invoice_amount)
-       VALUES ($1, $2, $3, $4, now(), 14620, 1000000)`,
-      [b, `B261201-${seq}`, sku, supplierId],
+      `INSERT INTO core.inventory_batches (id, code, sku_id, supplier_id, receipt_line_id, received_at, qty_in_g,
+         invoice_amount, status)
+       VALUES ($1, $2, $3, $4, $5, now(), 14620, $6, $7)`,
+      [
+        b,
+        `B261201-${seq}`,
+        sku,
+        o.supplier === undefined ? supplierId : o.supplier,
+        o.line ?? null,
+        o.invoice === undefined ? 1000000 : o.invoice,
+        o.status ?? 'ACTIVE',
+      ],
     );
     return b;
   };
@@ -210,6 +222,20 @@ describe('0012_purchasing_ledger', () => {
     );
     return r;
   };
+  /** phiếu tạm + một dòng + lô gắn dòng đó (lô thuộc phiếu — điều kiện phân bổ chi phí) */
+  const receiptBatch = async (r: string, lineNo: number) => {
+    const l = id();
+    await line(r, { id: l, line_no: lineNo });
+    return batch(skuId, { line: l });
+  };
+  const ret = async () => {
+    const r = id();
+    await app(
+      `INSERT INTO core.supplier_returns (id, code, supplier_id, location_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+      [r, `PT261201-${++seq}`, supplierId, whLoc, userId],
+    );
+    return r;
+  };
   const line = (r: string, extra: Record<string, unknown> = {}) => {
     const cols = {
       id: id(),
@@ -295,8 +321,8 @@ describe('0012_purchasing_ledger', () => {
 
   it('chi phí nhập: tổng phần phân bổ phải đúng số tiền khoản và khớp chi phí của lô (kiểm lúc COMMIT); phân bổ không sửa / xóa', async () => {
     const r = await receipt();
-    const b1 = await batch();
-    const b2 = await batch();
+    const b1 = await receiptBatch(r, 1);
+    const b2 = await receiptBatch(r, 2);
     const e = id();
     const ok = await tx(async (q) => {
       await q(
@@ -352,6 +378,136 @@ describe('0012_purchasing_ledger', () => {
     await expect(db.q(`UPDATE core.landed_cost_allocations SET amount = 1 WHERE entry_id = $1`, [e])).rejects.toThrow();
     await expect(app(`DELETE FROM core.landed_cost_entries WHERE id = $1`, [e])).rejects.toThrow(
       /permission denied|không xóa/,
+    );
+  });
+
+  it('chi phí nhập: không phân bổ sang lô của phiếu khác; không sửa thẳng chi phí lô; phiếu đã hủy không nhận phân bổ', async () => {
+    const r = await receipt();
+    const own = await receiptBatch(r, 1);
+    const foreign = await batch(); // lô không thuộc phiếu r
+    const allocate = (entry: string, b: string, type = 'KHAC') =>
+      tx(async (q) => {
+        await q(
+          `INSERT INTO core.landed_cost_entries (id, receipt_id, type_code, amount, method, payer, created_by)
+                 VALUES ($1, $2, $3, 1000, 'EQUAL', 'OTHER', $4)`,
+          [entry, r, type, userId],
+        );
+        await q(`INSERT INTO core.landed_cost_allocations (entry_id, batch_id, amount) VALUES ($1, $2, 1000)`, [
+          entry,
+          b,
+        ]);
+        await q(`UPDATE core.inventory_batches SET landed_extra_amount = landed_extra_amount + 1000 WHERE id = $1`, [
+          b,
+        ]);
+        await q(`UPDATE core.landed_cost_entries SET allocated_at = now() WHERE id = $1`, [entry]);
+      });
+    await expect(allocate(id(), foreign)).rejects.toThrow(/không thuộc phiếu nhận/);
+    await allocate(id(), own);
+    // sửa thẳng chi phí nhập của lô (không qua phân bổ) ⇒ rollback lúc COMMIT
+    await expect(
+      tx((q) => q(`UPDATE core.inventory_batches SET landed_extra_amount = 999 WHERE id = $1`, [own])),
+    ).rejects.toThrow(/lệch tổng phân bổ/);
+    // khoản chưa phân bổ của phiếu đã hủy ⇒ không phân bổ tiếp được
+    const late = id();
+    await app(
+      `INSERT INTO core.landed_cost_entries (id, receipt_id, type_code, amount, method, payer, created_by)
+             VALUES ($1, $2, 'PHI_CHO', 500, 'EQUAL', 'OTHER', $3)`,
+      [late, r, userId],
+    );
+    await app(`UPDATE core.goods_receipts SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [r, userId]);
+    await app(
+      `UPDATE core.goods_receipts SET status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Nhập nhầm' WHERE id = $1`,
+      [r, userId],
+    );
+    await expect(app(`UPDATE core.landed_cost_entries SET allocated_at = now() WHERE id = $1`, [late])).rejects.toThrow(
+      /phiếu nhận không ở trạng thái/,
+    );
+    await expect(db.q(`TRUNCATE core.landed_cost_allocations CASCADE`)).rejects.toThrow();
+  });
+
+  it('giá nhập lô: chờ giá ⇒ có giá tự do; đổi giá đã có phải kèm COST_ADJUST cùng transaction; trạng thái lô hợp lệ', async () => {
+    const p = await batch(skuId, { invoice: null, status: 'PENDING_COST' });
+    await app(`UPDATE core.inventory_batches SET invoice_amount = 800000, status = 'ACTIVE' WHERE id = $1`, [p]);
+    await expect(
+      tx((q) => q(`UPDATE core.inventory_batches SET invoice_amount = 900000 WHERE id = $1`, [p])),
+    ).rejects.toThrow(/điều chỉnh giá vốn/);
+    await tx(async (q) => {
+      await move(q, { batch: p, type: 'COST_ADJUST', g: 0, cost: 100000 });
+      await q(`UPDATE core.inventory_batches SET invoice_amount = 900000 WHERE id = $1`, [p]);
+    });
+    await expect(app(`UPDATE core.inventory_batches SET invoice_amount = NULL WHERE id = $1`, [p])).rejects.toThrow(
+      /không xóa giá nhập/,
+    );
+    await app(`UPDATE core.inventory_batches SET status = 'WRITTEN_OFF' WHERE id = $1`, [p]);
+    await expect(app(`UPDATE core.inventory_batches SET status = 'ACTIVE' WHERE id = $1`, [p])).rejects.toThrow(
+      /không chuyển trạng thái/,
+    );
+    // lô gắn dòng nhận: mặt hàng phải khớp dòng
+    const r = await receipt();
+    const l = id();
+    await line(r, { id: l });
+    await expect(batch(otherSku, { line: l })).rejects.toThrow(/không khớp dòng nhận/);
+    // giá vốn cùng chiều lượng
+    await expect(move(app, { batch: p, g: 10, cost: -5 })).rejects.toThrow(/stock_movements_sign/);
+  });
+
+  it('phiếu trả nhà cung cấp: dòng thêm / sửa / xóa khi phiếu tạm; khớp mặt hàng + nhà cung cấp của lô; khóa khi hoàn thành', async () => {
+    const b = await batch();
+    const rt = await ret();
+    const addLine = (bid: string, sku = skuId) =>
+      app(
+        `INSERT INTO core.supplier_return_lines (id, return_id, batch_id, sku_id, qty_g) VALUES ($1, $2, $3, $4, 2924)`,
+        [id(), rt, bid, sku],
+      );
+    await addLine(b);
+    await app(`UPDATE core.supplier_return_lines SET qty_g = 3000 WHERE return_id = $1`, [rt]);
+    await app(`DELETE FROM core.supplier_return_lines WHERE return_id = $1`, [rt]);
+    await addLine(b);
+    await expect(addLine(await batch(otherSku), skuId)).rejects.toThrow(/không khớp lô/);
+    await expect(addLine(await batch(skuId, { supplier: null }))).rejects.toThrow(/không phải của nhà cung cấp/);
+    await app(`UPDATE core.supplier_returns SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [rt, userId]);
+    await expect(addLine(await batch())).rejects.toThrow(/không còn là phiếu tạm/);
+    await expect(app(`UPDATE core.supplier_return_lines SET qty_g = 1 WHERE return_id = $1`, [rt])).rejects.toThrow(
+      /không còn là phiếu tạm/,
+    );
+    await expect(app(`DELETE FROM core.supplier_return_lines WHERE return_id = $1`, [rt])).rejects.toThrow(
+      /không còn là phiếu tạm/,
+    );
+  });
+
+  it('ảnh chứng từ: chủ phải tồn tại; thêm được sau hoàn thành nhưng không gỡ; trạng thái thừa / chờ duyệt bị chặn', async () => {
+    const file = id();
+    await db.q(
+      `INSERT INTO core.files (id, kind, mime, storage_key, declared_bytes, declared_sha256, created_by)
+       VALUES ($1, 'IMPORT', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $2, 10, $3, $4)`,
+      [file, `k/${file}`, randomBytes(32), userId],
+    );
+    const link = (owner: string, type = 'goods_receipt') =>
+      app(`INSERT INTO core.file_links (owner_type, owner_id, file_id, role) VALUES ($1, $2, $3, 'QC')`, [
+        type,
+        owner,
+        file,
+      ]);
+    await expect(link(id())).rejects.toThrow(/không tồn tại/);
+    const r = await receipt();
+    await link(r);
+    await app(`DELETE FROM core.file_links WHERE owner_id = $1`, [r]);
+    await link(r);
+    await app(`UPDATE core.goods_receipts SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [r, userId]);
+    const l = id();
+    await expect(app(`DELETE FROM core.file_links WHERE owner_id = $1`, [r])).rejects.toThrow(/không gỡ ảnh/);
+    await expect(link(l, 'goods_receipt_line')).rejects.toThrow(/không tồn tại/);
+    // phiếu tạm không mang thông tin hoàn thành / hủy; chưa dùng trạng thái chờ duyệt
+    const r2 = await receipt();
+    await expect(app(`UPDATE core.goods_receipts SET cancel_reason = 'abc' WHERE id = $1`, [r2])).rejects.toThrow(
+      /goods_receipts_lifecycle/,
+    );
+    await expect(app(`UPDATE core.goods_receipts SET status = 'PENDING_APPROVAL' WHERE id = $1`, [r2])).rejects.toThrow(
+      /chờ duyệt/,
+    );
+    // số thùng × bì lớn ⇒ lỗi ràng buộc (không tràn số nguyên)
+    await expect(line(r2, { containers: 100000, container_tare_g: 100000, gross_g: 1, net_g: 1 })).rejects.toThrow(
+      /goods_receipt_lines_weights/,
     );
   });
 

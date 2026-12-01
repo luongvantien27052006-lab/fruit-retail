@@ -370,6 +370,14 @@ ALTER TABLE "core"."stock_balances" ADD CONSTRAINT "stock_balances_sku_id_fkey" 
 ALTER TABLE "core"."file_links" ADD CONSTRAINT "file_links_file_id_fkey" FOREIGN KEY ("file_id") REFERENCES "core"."files"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 
+-- CreateIndex (review vòng 1: chỉ mục khóa ngoại)
+CREATE INDEX "goods_receipts_location_id_idx" ON "core"."goods_receipts"("location_id");
+CREATE INDEX "inventory_batches_supplier_id_idx" ON "core"."inventory_batches"("supplier_id");
+CREATE INDEX "supplier_returns_supplier_id_created_at_idx" ON "core"."supplier_returns"("supplier_id", "created_at");
+CREATE INDEX "supplier_returns_receipt_id_idx" ON "core"."supplier_returns"("receipt_id");
+CREATE INDEX "supplier_return_lines_batch_id_idx" ON "core"."supplier_return_lines"("batch_id");
+CREATE INDEX "stock_balances_batch_id_idx" ON "core"."stock_balances"("batch_id");
+
 -- ═══════════════════════════════ SQL tay (ADR-020) — CP05 lát 1 ═══════════════════════════════
 -- Mua hàng (M05) + lõi sổ kho (NC-31). Tiền / khối lượng nguyên (ADR-004); sổ kho chỉ-thêm (ADR-005); vòng đời
 -- chứng từ §21.3.2; quyền theo cột (ADR-011).
@@ -384,8 +392,9 @@ ALTER TABLE core.goods_receipts
   ADD CONSTRAINT goods_receipts_invoice_ref CHECK (invoice_ref IS NULL OR length(invoice_ref) <= 64),
   ADD CONSTRAINT goods_receipts_note CHECK (note IS NULL OR length(note) <= 2000),
   ADD CONSTRAINT goods_receipts_lifecycle CHECK (
-    (status IN ('DRAFT', 'PENDING_APPROVAL') AND completed_at IS NULL AND cancelled_at IS NULL)
-    OR (status = 'COMPLETED' AND completed_at IS NOT NULL AND completed_by IS NOT NULL AND cancelled_at IS NULL)
+    (status IN ('DRAFT', 'PENDING_APPROVAL') AND num_nonnulls(completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason) = 0)
+    OR (status = 'COMPLETED' AND completed_at IS NOT NULL AND completed_by IS NOT NULL
+        AND num_nonnulls(cancelled_at, cancelled_by, cancel_reason) = 0)
     OR (status = 'CANCELLED' AND completed_at IS NOT NULL AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL
         AND cancel_reason IS NOT NULL AND length(btrim(cancel_reason)) BETWEEN 3 AND 500));
 
@@ -393,7 +402,7 @@ ALTER TABLE core.goods_receipt_lines
   ADD CONSTRAINT goods_receipt_lines_line_no CHECK (line_no BETWEEN 1 AND 500),
   ADD CONSTRAINT goods_receipt_lines_weights CHECK (
     containers BETWEEN 0 AND 100000 AND container_tare_g BETWEEN 0 AND 100000 AND gross_g BETWEEN 0 AND 100000000
-    AND net_g = gross_g - containers * container_tare_g AND net_g >= 0),
+    AND net_g = gross_g - containers::bigint * container_tare_g AND net_g >= 0),
   ADD CONSTRAINT goods_receipt_lines_units CHECK (
     (units IS NULL OR units BETWEEN 0 AND 10000000) AND (avg_piece_g IS NULL OR avg_piece_g BETWEEN 1 AND 100000)),
   ADD CONSTRAINT goods_receipt_lines_reject CHECK (
@@ -433,8 +442,9 @@ ALTER TABLE core.supplier_returns
   ADD CONSTRAINT supplier_returns_code CHECK (code ~ '^PT[0-9]{6}-[0-9]{1,6}$'),
   ADD CONSTRAINT supplier_returns_reason CHECK (reason IS NULL OR length(reason) <= 500),
   ADD CONSTRAINT supplier_returns_lifecycle CHECK (
-    (status IN ('DRAFT', 'PENDING_APPROVAL') AND completed_at IS NULL AND cancelled_at IS NULL)
-    OR (status = 'COMPLETED' AND completed_at IS NOT NULL AND completed_by IS NOT NULL AND cancelled_at IS NULL)
+    (status IN ('DRAFT', 'PENDING_APPROVAL') AND num_nonnulls(completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason) = 0)
+    OR (status = 'COMPLETED' AND completed_at IS NOT NULL AND completed_by IS NOT NULL
+        AND num_nonnulls(cancelled_at, cancelled_by, cancel_reason) = 0)
     OR (status = 'CANCELLED' AND completed_at IS NOT NULL AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL
         AND cancel_reason IS NOT NULL AND length(btrim(cancel_reason)) BETWEEN 3 AND 500));
 ALTER TABLE core.supplier_return_lines
@@ -447,19 +457,25 @@ ALTER TABLE core.stock_movements
   ADD CONSTRAINT stock_movements_sign CHECK (
     CASE
       WHEN movement_type = 'COST_ADJUST' THEN qty_g = 0 AND qty_units = 0 AND cost_amount IS NOT NULL
+      -- giá vốn cùng chiều với lượng (NULL ⇒ lô chờ giá)
       WHEN movement_type IN ('PURCHASE_IN', 'TRANSFER_IN', 'RETURN_IN', 'PROCESS_OUTPUT', 'OPENING_BALANCE') THEN
         (qty_g <> 0 OR qty_units <> 0) AND
-        (CASE WHEN reversal_of_id IS NULL THEN qty_g >= 0 AND qty_units >= 0 ELSE qty_g <= 0 AND qty_units <= 0 END)
+        (CASE WHEN reversal_of_id IS NULL THEN qty_g >= 0 AND qty_units >= 0 AND COALESCE(cost_amount, 0) >= 0
+              ELSE qty_g <= 0 AND qty_units <= 0 AND COALESCE(cost_amount, 0) <= 0 END)
       WHEN movement_type IN ('PURCHASE_RETURN', 'TRANSFER_OUT', 'SALE_POS', 'SALE_APP', 'SALE_WHOLESALE',
                              'BUNDLE_CONSUME', 'PROCESS_CONSUME', 'SAMPLING', 'SPOILAGE', 'INTERNAL_USE') THEN
         (qty_g <> 0 OR qty_units <> 0) AND
-        (CASE WHEN reversal_of_id IS NULL THEN qty_g <= 0 AND qty_units <= 0 ELSE qty_g >= 0 AND qty_units >= 0 END)
+        (CASE WHEN reversal_of_id IS NULL THEN qty_g <= 0 AND qty_units <= 0 AND COALESCE(cost_amount, 0) <= 0
+              ELSE qty_g >= 0 AND qty_units >= 0 AND COALESCE(cost_amount, 0) >= 0 END)
       ELSE qty_g <> 0 OR qty_units <> 0  -- TRANSFER_VARIANCE, STOCKTAKE_ADJ: hai chiều
     END);
 -- mỗi dòng chứng từ ghi một phát sinh gốc (chống ghi trùng khi gọi lại — ERD §6.1)
+-- Cố ý: dòng nguồn đã đảo cũng không ghi gốc lại được — hủy rồi làm lại phải tạo chứng từ mới (dòng mới).
 CREATE UNIQUE INDEX stock_movements_source_once ON core.stock_movements
   (source_type, source_id, source_line_id, movement_type, batch_id, location_id) NULLS NOT DISTINCT
   WHERE reversal_of_id IS NULL;
+-- FEFO (ERD): lô đang bán của mặt hàng theo hạn dùng
+CREATE INDEX inventory_batches_fefo ON core.inventory_batches (sku_id, expiry_date, received_at) WHERE status = 'ACTIVE';
 
 ALTER TABLE core.code_sequences
   ADD CONSTRAINT code_sequences_scope CHECK (scope ~ '^[A-Z]{1,4}$'),
@@ -503,6 +519,8 @@ CREATE TRIGGER stock_movements_guard BEFORE INSERT ON core.stock_movements
   FOR EACH ROW EXECUTE FUNCTION core.stock_movements_guard();
 
 -- Số dư: CHỈ ghi qua sổ kho (app_rw không có quyền ghi stock_balances — hàm SECURITY DEFINER). Kho tổng không âm (§5.1).
+-- Thứ tự khóa (ERD §6.2): upsert số dư chạy trong trigger ⇒ thứ tự INSERT phát sinh quyết định thứ tự khóa; tầng dịch vụ
+-- PHẢI chèn phát sinh của một chứng từ theo (location_id, batch_id) tăng dần.
 CREATE OR REPLACE FUNCTION core.stock_balances_apply() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -560,7 +578,10 @@ BEGIN
     NEW.cancelled_at := now();
     RETURN NEW;
   END IF;
-  -- DRAFT / PENDING_APPROVAL
+  -- DRAFT (PENDING_APPROVAL chưa dùng ở CP05 — §21.3.2 chỉ có phiếu tạm / hoàn thành / hủy; mở khi có luồng duyệt)
+  IF NEW.status = 'PENDING_APPROVAL' OR OLD.status = 'PENDING_APPROVAL' THEN
+    RAISE EXCEPTION '%: trạng thái chờ duyệt chưa được dùng', TG_TABLE_NAME USING ERRCODE = '23514';
+  END IF;
   IF NEW.status = 'CANCELLED' THEN
     RAISE EXCEPTION '%: phiếu tạm thì xóa, không hủy', TG_TABLE_NAME USING ERRCODE = '23514';
   END IF;
@@ -572,28 +593,109 @@ END $$;
 CREATE OR REPLACE FUNCTION core.document_child_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
-DECLARE st core."DocumentStatus"; parent uuid;
+DECLARE st core."DocumentStatus"; parent uuid; r_supplier uuid; b_sku uuid; b_supplier uuid;
 BEGIN
-  -- IF tách nhánh: PL/pgSQL đọc trường bản ghi lúc chạy câu lệnh ⇒ không viết NEW.return_id trong cùng biểu thức với bảng
-  -- không có cột đó
+  -- MỌI truy cập NEW.x / OLD.x nằm trong nhánh của đúng bảng: PL/pgSQL lấy trường bản ghi trước khi tính biểu thức
+  -- (kể cả vế sau của AND) ⇒ viết NEW.return_id ở nơi bảng không có cột đó sẽ lỗi 42703.
   IF TG_TABLE_NAME = 'goods_receipt_lines' THEN
     IF TG_OP = 'DELETE' THEN parent := OLD.receipt_id; ELSE parent := NEW.receipt_id; END IF;
     SELECT status INTO st FROM core.goods_receipts WHERE id = parent;
+    IF TG_OP = 'UPDATE' THEN
+      IF NEW.receipt_id <> OLD.receipt_id THEN
+        RAISE EXCEPTION 'goods_receipt_lines: không chuyển dòng sang phiếu khác' USING ERRCODE = '23514';
+      END IF;
+    END IF;
   ELSE
     IF TG_OP = 'DELETE' THEN parent := OLD.return_id; ELSE parent := NEW.return_id; END IF;
-    SELECT status INTO st FROM core.supplier_returns WHERE id = parent;
+    SELECT status, supplier_id INTO st, r_supplier FROM core.supplier_returns WHERE id = parent;
+    IF TG_OP = 'UPDATE' THEN
+      IF NEW.return_id <> OLD.return_id OR NEW.batch_id <> OLD.batch_id OR NEW.sku_id <> OLD.sku_id THEN
+        RAISE EXCEPTION 'supplier_return_lines: không đổi phiếu / lô / mặt hàng của dòng' USING ERRCODE = '23514';
+      END IF;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+      -- mặt hàng của dòng = mặt hàng của lô; lô phải của đúng nhà cung cấp trên phiếu trả
+      SELECT sku_id, supplier_id INTO b_sku, b_supplier FROM core.inventory_batches WHERE id = NEW.batch_id;
+      IF b_sku IS DISTINCT FROM NEW.sku_id THEN
+        RAISE EXCEPTION 'supplier_return_lines: mặt hàng không khớp lô' USING ERRCODE = '23514';
+      END IF;
+      IF b_supplier IS DISTINCT FROM r_supplier THEN
+        RAISE EXCEPTION 'supplier_return_lines: lô không phải của nhà cung cấp trên phiếu trả' USING ERRCODE = '23514';
+      END IF;
+    END IF;
   END IF;
   -- xóa dây chuyền khi xóa phiếu tạm: cha đã bị xóa trong cùng lệnh ⇒ không còn dòng cha
   IF st IS NULL AND TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   IF st IS DISTINCT FROM 'DRAFT' THEN
     RAISE EXCEPTION '%: chứng từ không còn là phiếu tạm', TG_TABLE_NAME USING ERRCODE = '23514';
   END IF;
-  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'goods_receipt_lines' AND NEW.receipt_id <> OLD.receipt_id THEN
-    RAISE EXCEPTION 'goods_receipt_lines: không chuyển dòng sang phiếu khác' USING ERRCODE = '23514';
-  END IF;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END $$;
+
+-- Lô: nguồn khớp dòng nhận (mặt hàng, nhà cung cấp); trạng thái chuyển hợp lệ. WRITTEN_OFF là cuối ở CP05 (CP06 xem lại
+-- nếu hủy chứng từ hủy hàng cần mở lại lô).
+CREATE OR REPLACE FUNCTION core.inventory_batches_guard() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+DECLARE l_sku uuid; r_supplier uuid;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.receipt_line_id IS NOT NULL THEN
+      SELECT l.sku_id, r.supplier_id INTO l_sku, r_supplier
+        FROM core.goods_receipt_lines l JOIN core.goods_receipts r ON r.id = l.receipt_id WHERE l.id = NEW.receipt_line_id;
+      IF l_sku IS DISTINCT FROM NEW.sku_id OR r_supplier IS DISTINCT FROM NEW.supplier_id THEN
+        RAISE EXCEPTION 'inventory_batches: mặt hàng / nhà cung cấp không khớp dòng nhận' USING ERRCODE = '23514';
+      END IF;
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.status <> OLD.status THEN
+    IF OLD.status = 'WRITTEN_OFF' OR (NEW.status = 'PENDING_COST' AND OLD.status NOT IN ('PENDING_COST', 'DEPLETED')) THEN
+      RAISE EXCEPTION 'inventory_batches: không chuyển trạng thái lô từ % sang %', OLD.status, NEW.status
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  IF OLD.invoice_amount IS NOT NULL AND NEW.invoice_amount IS NULL THEN
+    RAISE EXCEPTION 'inventory_batches: không xóa giá nhập đã có' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER inventory_batches_guard BEFORE INSERT OR UPDATE ON core.inventory_batches
+  FOR EACH ROW EXECUTE FUNCTION core.inventory_batches_guard();
+
+-- Liên kết ảnh chứng từ (bằng chứng khi tranh chấp với nhà cung cấp): chủ phải tồn tại; thêm khi phiếu tạm / đã hoàn
+-- thành; chỉ gỡ khi phiếu tạm; không sửa.
+CREATE OR REPLACE FUNCTION core.file_links_guard() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+DECLARE st core."DocumentStatus"; o_type text; o_id uuid;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    RAISE EXCEPTION 'file_links: liên kết không sửa được' USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'DELETE' THEN o_type := OLD.owner_type; o_id := OLD.owner_id; ELSE o_type := NEW.owner_type; o_id := NEW.owner_id; END IF;
+  IF o_type = 'goods_receipt' THEN
+    SELECT status INTO st FROM core.goods_receipts WHERE id = o_id;
+  ELSIF o_type = 'goods_receipt_line' THEN
+    SELECT r.status INTO st FROM core.goods_receipt_lines l JOIN core.goods_receipts r ON r.id = l.receipt_id WHERE l.id = o_id;
+  ELSIF o_type = 'supplier_return' THEN
+    SELECT status INTO st FROM core.supplier_returns WHERE id = o_id;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF st IS NULL OR st NOT IN ('DRAFT', 'COMPLETED') THEN
+      RAISE EXCEPTION 'file_links: chứng từ không tồn tại hoặc đã hủy' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- DELETE: chứng từ tạm (hoặc chủ đã bị xóa cùng phiếu tạm)
+  IF st IS NOT NULL AND st <> 'DRAFT' THEN
+    RAISE EXCEPTION 'file_links: chứng từ đã hoàn thành / hủy không gỡ ảnh được' USING ERRCODE = '23514';
+  END IF;
+  RETURN OLD;
+END $$;
+CREATE TRIGGER file_links_guard BEFORE INSERT OR UPDATE OR DELETE ON core.file_links
+  FOR EACH ROW EXECUTE FUNCTION core.file_links_guard();
 
 DO $$
 DECLARE t text;
@@ -623,12 +725,14 @@ BEGIN
     IF OLD.allocated_at IS NOT NULL THEN
       RAISE EXCEPTION 'landed_cost_entries: khoản đã phân bổ không sửa được' USING ERRCODE = '23514';
     END IF;
-    IF NEW.allocated_at IS NOT NULL THEN NEW.allocated_at := now(); END IF;
-    RETURN NEW;
   END IF;
   SELECT status INTO st FROM core.goods_receipts WHERE id = NEW.receipt_id;
-  IF st NOT IN ('DRAFT', 'COMPLETED') THEN
-    RAISE EXCEPTION 'landed_cost_entries: phiếu đã hủy' USING ERRCODE = '23514';
+  IF st IS NULL OR st NOT IN ('DRAFT', 'COMPLETED') THEN
+    RAISE EXCEPTION 'landed_cost_entries: phiếu nhận không ở trạng thái phiếu tạm / đã hoàn thành' USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.allocated_at IS NOT NULL THEN NEW.allocated_at := now(); END IF;
+    RETURN NEW;
   END IF;
   NEW.created_at := now();
   NEW.allocated_at := NULL;  -- phân bổ là bước riêng (UPDATE sau khi chèn phần phân bổ)
@@ -639,6 +743,8 @@ CREATE TRIGGER landed_cost_entries_guard BEFORE INSERT OR UPDATE OR DELETE ON co
 
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON core.landed_cost_allocations
   FOR EACH ROW EXECUTE FUNCTION core.raise_immutable();
+CREATE TRIGGER immutable_truncate BEFORE TRUNCATE ON core.landed_cost_allocations
+  FOR EACH STATEMENT EXECUTE FUNCTION core.raise_immutable();
 
 CREATE OR REPLACE FUNCTION core.landed_cost_balanced() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
@@ -658,17 +764,49 @@ BEGIN
   ELSIF FOUND AND TG_TABLE_NAME = 'landed_cost_allocations' THEN
     RAISE EXCEPTION 'landed_cost_allocations: khoản chưa đánh dấu đã phân bổ' USING ERRCODE = '23514';
   END IF;
-  -- lô: landed_extra_amount = Σ phần phân bổ của lô
+  -- lô: phải thuộc phiếu nhận của khoản chi phí; landed_extra_amount = Σ phần phân bổ của lô
   IF TG_TABLE_NAME = 'landed_cost_allocations' THEN
     bid := NEW.batch_id;
-    SELECT landed_extra_amount INTO b_extra FROM core.inventory_batches WHERE id = bid;
-    SELECT COALESCE(sum(amount), 0) INTO b_sum FROM core.landed_cost_allocations WHERE batch_id = bid;
-    IF b_extra <> b_sum THEN
-      RAISE EXCEPTION 'inventory_batches: chi phí nhập của lô lệch tổng phân bổ' USING ERRCODE = '23514';
+    IF NOT EXISTS (SELECT 1 FROM core.inventory_batches b JOIN core.goods_receipt_lines l ON l.id = b.receipt_line_id
+                    WHERE b.id = bid AND l.receipt_id = e.receipt_id) THEN
+      RAISE EXCEPTION 'landed_cost_allocations: lô không thuộc phiếu nhận của khoản chi phí' USING ERRCODE = '23514';
     END IF;
+    PERFORM core.inventory_batch_landed_check(bid);
   END IF;
   RETURN NULL;
 END $$;
+
+-- Lô: chi phí nhập = Σ phân bổ; đổi giá nhập đã có phải kèm phát sinh COST_ADJUST của lô trong cùng transaction
+-- (ADR-005: sửa giá vốn qua sổ kho). Chờ giá (NULL ⇒ có giá) không cần.
+CREATE OR REPLACE FUNCTION core.inventory_batch_landed_check(bid uuid) RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+DECLARE b_extra bigint; b_sum bigint;
+BEGIN
+  SELECT landed_extra_amount INTO b_extra FROM core.inventory_batches WHERE id = bid;
+  SELECT COALESCE(sum(amount), 0) INTO b_sum FROM core.landed_cost_allocations WHERE batch_id = bid;
+  IF b_extra IS DISTINCT FROM b_sum THEN
+    RAISE EXCEPTION 'inventory_batches: chi phí nhập của lô lệch tổng phân bổ' USING ERRCODE = '23514';
+  END IF;
+END $$;
+-- hàm kiểm chỉ đọc (không SECURITY DEFINER), gọi từ trigger chạy dưới quyền app_rw
+GRANT EXECUTE ON FUNCTION core.inventory_batch_landed_check(uuid) TO app_rw;
+CREATE OR REPLACE FUNCTION core.inventory_batches_cost_check() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF NEW.landed_extra_amount IS DISTINCT FROM OLD.landed_extra_amount THEN
+    PERFORM core.inventory_batch_landed_check(NEW.id);
+  END IF;
+  IF OLD.invoice_amount IS NOT NULL AND NEW.invoice_amount IS DISTINCT FROM OLD.invoice_amount
+     AND NOT EXISTS (SELECT 1 FROM core.stock_movements
+                      WHERE batch_id = NEW.id AND movement_type = 'COST_ADJUST' AND created_at = now()) THEN
+    RAISE EXCEPTION 'inventory_batches: sửa giá nhập đã có phải ghi điều chỉnh giá vốn vào sổ kho' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER inventory_batches_cost_check AFTER UPDATE OF invoice_amount, landed_extra_amount
+  ON core.inventory_batches DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION core.inventory_batches_cost_check();
 CREATE CONSTRAINT TRIGGER landed_cost_balanced AFTER INSERT ON core.landed_cost_allocations
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION core.landed_cost_balanced();
 CREATE CONSTRAINT TRIGGER landed_cost_balanced AFTER UPDATE OF allocated_at ON core.landed_cost_entries

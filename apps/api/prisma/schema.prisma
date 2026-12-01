@@ -760,6 +760,7 @@ model GoodsReceipt {
 
   @@index([status, receivedAt])
   @@index([supplierId, receivedAt])
+  @@index([locationId])
   @@map("goods_receipts")
   @@schema("core")
 }
@@ -841,6 +842,7 @@ model InventoryBatch {
 
   @@index([skuId, expiryDate])
   @@index([status])
+  @@index([supplierId])
   @@map("inventory_batches")
   @@schema("core")
 }
@@ -907,6 +909,8 @@ model SupplierReturn {
   lines        SupplierReturnLine[]
 
   @@index([status, createdAt])
+  @@index([supplierId, createdAt])
+  @@index([receiptId])
   @@map("supplier_returns")
   @@schema("core")
 }
@@ -927,6 +931,7 @@ model SupplierReturnLine {
   sku                Sku            @relation(fields: [skuId], references: [id])
 
   @@unique([returnId, batchId])
+  @@index([batchId])
   @@map("supplier_return_lines")
   @@schema("core")
 }
@@ -978,6 +983,7 @@ model StockBalance {
 
   @@id([locationId, batchId])
   @@index([skuId, locationId])
+  @@index([batchId])
   @@map("stock_balances")
   @@schema("core")
 }

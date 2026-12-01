@@ -4,6 +4,7 @@ import { ClsService } from 'nestjs-cls';
 import { v7 as uuidv7 } from 'uuid';
 import type { Principal } from '../common/access';
 import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
+import { findSqlState } from '../common/db-errors';
 import { AppError } from '../common/errors';
 import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
@@ -680,18 +681,25 @@ export class ReceiptsService {
         field: 'method',
       });
     const entryId = b.entry_id;
-    await this.tx.landedCostEntry.create({
-      data: {
-        id: entryId,
-        receiptId: id,
-        typeCode: type.code,
-        amount: BigInt(b.amount),
-        method,
-        payer: b.payer ?? type.defaultPayer,
-        note: b.note ?? null,
-        createdBy: p.userId,
-      },
-    });
+    try {
+      await this.tx.landedCostEntry.create({
+        data: {
+          id: entryId,
+          receiptId: id,
+          typeCode: type.code,
+          amount: BigInt(b.amount),
+          method,
+          payer: b.payer ?? type.defaultPayer,
+          note: b.note ?? null,
+          createdBy: p.userId,
+        },
+      });
+    } catch (e) {
+      // cùng id khoản gửi song song cho HAI phiếu khác nhau (khóa phiếu khác nhau) ⇒ trùng khóa chính
+      if ((e as { code?: string }).code === 'P2002' || findSqlState(e) === '23505')
+        throw new AppError('IDEMPOTENCY_CONFLICT', 'Mã khoản chi phí đã dùng cho nội dung khác');
+      throw e;
+    }
     let late: { code: string; amount: string }[] = [];
     if (before.status === 'COMPLETED') {
       const batchLines = before.lines.filter((l) => l.batch);

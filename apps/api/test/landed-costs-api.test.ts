@@ -335,6 +335,15 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
     expect(err(await sm.post(`/admin/batches/${bFar}/cost`, { version: await ver(bFar), price_per_kg: 9000 }))).toEqual(
       [404, 'RESOURCE_NOT_FOUND'],
     );
+    // không dò được giá / trạng thái lô ngoài phạm vi: đúng giá hiện có hay sai phiên bản đều chỉ 404
+    expect(
+      (await e.master.post(`/admin/batches/${bFar}/cost`, { version: await ver(bFar), price_per_kg: 7000 })).status,
+    ).toBe(200);
+    for (const probe of [
+      { version: await ver(bFar), price_per_kg: 7000 }, // đúng giá hiện có ⇒ (trong phạm vi sẽ là "giá không đổi")
+      { version: (await ver(bFar)) + 9, price_per_kg: 1 }, // sai phiên bản
+    ])
+      expect(err(await sm.post(`/admin/batches/${bFar}/cost`, probe))).toEqual([404, 'RESOURCE_NOT_FOUND']);
     const ok = await sm.post(`/admin/batches/${bOwn}/cost`, { version: await ver(bOwn), price_per_kg: 9000 });
     expect(ok.status).toBe(200);
     expect(ok.body).not.toHaveProperty('invoice_amount');

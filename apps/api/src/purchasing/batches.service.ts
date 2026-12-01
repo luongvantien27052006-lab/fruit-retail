@@ -104,6 +104,29 @@ export class BatchesService {
       SELECT id FROM core.inventory_batches WHERE id = ${id}::uuid FOR UPDATE`;
     if (!locked.length) throw notFound();
     const batch = await this.tx.inventoryBatch.findUniqueOrThrow({ where: { id }, include: BATCH_INCLUDE });
+    // nơi ghi điều chỉnh giá vốn: vị trí nhận của phiếu (hoặc nơi lô nhập lần đầu). Kiểm phạm vi NGAY SAU khi tải lô —
+    // trước mọi kiểm khác (phiên bản, trạng thái, "giá không đổi") để người ngoài phạm vi chỉ nhận 404, không dò được giá
+    // (review bảo mật lát 3 vòng 2).
+    const first = await this.tx.stockMovement.findFirst({
+      where: {
+        batchId: id,
+        reversalOfId: null,
+        qtyG: { gte: 0 },
+        qtyUnits: { gte: 0 },
+        NOT: { movementType: 'COST_ADJUST' },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { locationId: true },
+    });
+    const locationId = batch.receiptLine?.receipt.locationId ?? first?.locationId;
+    const loc = locationId
+      ? await this.tx.location.findUniqueOrThrow({
+          where: { id: locationId },
+          select: { storeId: true, warehouseId: true },
+        })
+      : null;
+    // phạm vi theo mã quyền (ADR-024): quyền cấp riêng phạm vi cửa hàng / kho không sửa được lô nơi khác
+    if (!loc || !(await this.scope.hasLocation('batch:cost_write', loc))) throw notFound();
     if (batch.version !== b.version)
       throw new AppError('VERSION_CONFLICT', 'Lô vừa được người khác sửa — tải lại rồi thử lại', {
         reason: 'VERSION',
@@ -128,26 +151,6 @@ export class BatchesService {
     }
     const old = batch.invoiceAmount;
     if (old != null && old === amount) throw new AppError('INVALID_REQUEST', 'Giá nhập không đổi');
-    // nơi ghi điều chỉnh giá vốn: vị trí nhận của phiếu (hoặc nơi lô nhập lần đầu)
-    const first = await this.tx.stockMovement.findFirst({
-      where: {
-        batchId: id,
-        reversalOfId: null,
-        qtyG: { gte: 0 },
-        qtyUnits: { gte: 0 },
-        NOT: { movementType: 'COST_ADJUST' },
-      },
-      orderBy: { createdAt: 'asc' },
-      select: { locationId: true },
-    });
-    const locationId = batch.receiptLine?.receipt.locationId ?? first?.locationId;
-    if (!locationId) throw new AppError('INVALID_STATE_TRANSITION', 'Lô chưa nhập kho — không có nơi ghi giá vốn');
-    // phạm vi theo mã quyền (ADR-024): quyền cấp riêng phạm vi cửa hàng / kho không sửa được lô nơi khác
-    const loc = await this.tx.location.findUniqueOrThrow({
-      where: { id: locationId },
-      select: { storeId: true, warehouseId: true },
-    });
-    if (!(await this.scope.hasLocation('batch:cost_write', loc))) throw notFound();
     let delta: bigint;
     let sold = false;
     if (old == null) {
@@ -180,7 +183,7 @@ export class BatchesService {
         data: {
           id: uuidv7(),
           businessDate: new Date(vnDay()),
-          locationId,
+          locationId: locationId as string,
           batchId: id,
           skuId: batch.skuId,
           movementType: 'COST_ADJUST',

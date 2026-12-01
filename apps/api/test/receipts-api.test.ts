@@ -185,9 +185,15 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
 
   it('tính tiền hàng: làm tròn nửa lên tới đồng', () => {
     const base = { containers: 0, qcResult: 'PASS', invoicePricePerUnit: null, rejectedG: 0 };
-    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1, invoicePricePerKg: 500n }, 'GRAM')).toBe(1n); // 0,5 ⇒ 1
-    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1, invoicePricePerKg: 499n }, 'GRAM')).toBe(0n);
-    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1000, invoicePricePerKg: null }, 'GRAM')).toBeNull();
+    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1, invoicePricePerKg: 500n }, 'GRAM')).toBe(
+      1n,
+    ); // 0,5 ⇒ 1
+    expect(invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1, invoicePricePerKg: 499n }, 'GRAM')).toBe(
+      0n,
+    );
+    expect(
+      invoiceAmount({ ...base, units: null, rejectedUnits: 0, netG: 1000, invoicePricePerKg: null }, 'GRAM'),
+    ).toBeNull();
   });
 
   it('phiếu tạm: sửa dòng / thêm / xóa theo phiên bản; tịnh âm, loại ra quá tịnh, hàng đếm thiếu số quả bị từ chối', async () => {
@@ -362,5 +368,127 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
     const p2 = await e.master.get(`/admin/receipts?status=DRAFT&limit=1&after=${body.next_after}`);
     expect((p2.body as { items: { id: string }[] }).items[0]?.id).toBe(a.body.id);
     expect(body.items.every((x) => x.status === 'DRAFT')).toBe(true);
+    // tìm kiếm có ký tự đại diện LIKE không làm khớp tất cả
+    const pct = await e.master.get('/admin/receipts?q=%25');
+    expect((pct.body as { items: unknown[] }).items).toHaveLength(0);
+  });
+
+  it('hàng đếm có giá theo thùng mà không cân ⇒ tiền hàng theo số nhận (không bao giờ 0); hàng cân không ghi số quả vào sổ kho', async () => {
+    const pineBox = randomUUID();
+    await e.db.q(
+      `INSERT INTO core.sku_units (id, sku_id, unit_code, name, factor_units, for_purchase) VALUES ($1, $2, 'BOX', 'Thùng', 20, true)`,
+      [pineBox, pineapple],
+    );
+    const r = await create(e.master, {
+      lines: [
+        {
+          sku_id: pineapple,
+          sku_unit_id: pineBox,
+          containers: 2,
+          units: 40,
+          qc_result: 'PARTIAL',
+          rejected_units: 4,
+          invoice_price_per_unit: 300000,
+        },
+        crateLine({ units: 90, avg_piece_g: 162 }),
+      ],
+    });
+    expect(r.status).toBe(201);
+    // 300.000 × 2 thùng × 36 / 40 = 540.000
+    expect(r.body.lines[0]?.['invoice_amount']).toBe(540000);
+    const d = (await e.master.post(`/admin/receipts/${r.body.id}/complete`, { version: r.body.version })).body as Body;
+    const [pine, grapeLine] = d.lines as [Line, Line];
+    expect(pine.batch?.status).toBe('ACTIVE');
+    const [mv] = await e.db.q(
+      `SELECT qty_g::int AS g, qty_units AS u, cost_amount::int AS cost FROM core.stock_movements WHERE batch_id = $1`,
+      [pine.batch?.id],
+    );
+    expect(mv).toEqual({ g: 0, u: 36, cost: 540000 });
+    // nho bán cân có đếm 90 quả: sổ kho chỉ ghi gam; lô vẫn giữ số quả làm thông tin
+    expect(await balance(grapeLine.batch?.id as string)).toMatchObject({ g: 14620, u: 0 });
+    const [gb] = await e.db.q(`SELECT qty_in_units AS u FROM core.inventory_batches WHERE id = $1`, [
+      grapeLine.batch?.id,
+    ]);
+    expect(gb).toEqual({ u: 90 });
+    // hàng đếm giá theo kg mà không cân ⇒ từ chối
+    const kg = await create(e.master, { lines: [{ sku_id: pineapple, units: 10, invoice_price_per_kg: 20000 }] });
+    expect(err(kg)).toEqual([400, 'INVALID_REQUEST']);
+  });
+
+  it('dòng của phiếu khác ⇒ 404; sửa giá / đổi mặt hàng dòng có giá cần quyền ghi giá; ngày không có thật / trước ngày nhận bị từ chối', async () => {
+    const a = await create(e.master, { lines: [crateLine({ invoice_price_per_kg: 30000 })] });
+    const b = await create(e.master, { lines: [crateLine()] });
+    const foreign = await e.master.patch(`/admin/receipts/${b.body.id}/lines/${a.body.lines[0]?.id}`, {
+      version: b.body.version,
+      line: { gross_g: 15300 },
+    });
+    expect(err(foreign)).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    const del = await e.master.delete(
+      `/admin/receipts/${b.body.id}/lines/${a.body.lines[0]?.id}?version=${b.body.version}`,
+    );
+    expect(err(del)).toEqual([404, 'RESOURCE_NOT_FOUND']);
+
+    // cửa hàng trưởng (có quyền tạo phiếu, không có quyền giá) sửa phiếu có giá tại cửa hàng của mình
+    const sm = await e.storeManager({ grants: ['receipt:create'] });
+    const loc = randomUUID();
+    await e.db.q(
+      `INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'STORAGE', 'KHO', 'Kho')`,
+      [loc, sm.storeId],
+    );
+    const priced = await create(e.master, { location_id: loc, lines: [crateLine({ invoice_price_per_kg: 30000 })] });
+    const line = priced.body.lines[0]?.id as string;
+    const v = priced.body.version;
+    for (const change of [
+      { invoice_price_per_kg: 1 },
+      { invoice_price_per_unit: 1 },
+      { sku_id: pineapple, units: 5 },
+    ]) {
+      const x = await sm.patch(`/admin/receipts/${priced.body.id}/lines/${line}`, { version: v, line: change });
+      expect(err(x)).toEqual([403, 'ACTION_FORBIDDEN']);
+    }
+    // sửa trường không liên quan giá: được; giá cũ giữ nguyên
+    const ok = await sm.patch(`/admin/receipts/${priced.body.id}/lines/${line}`, {
+      version: v,
+      line: { gross_g: 15300 },
+    });
+    expect(ok.status).toBe(200);
+    const [kept] = await e.db.q(`SELECT invoice_price_per_kg::int AS p FROM core.goods_receipt_lines WHERE id = $1`, [
+      line,
+    ]);
+    expect(kept).toEqual({ p: 30000 });
+
+    for (const expiry of ['2027-02-31', '2027-13-01', '2020-01-01']) {
+      const x = await create(e.master, { lines: [crateLine({ expiry_date: expiry })] });
+      expect(err(x)).toEqual([400, 'INVALID_REQUEST']);
+    }
+    const future = await create(e.master, { received_at: new Date(Date.now() + 3_600_000).toISOString() });
+    expect(err(future)).toEqual([400, 'INVALID_REQUEST']);
+  });
+
+  it('máy bán hàng của cửa hàng không thấy phiếu ở kho tổng', async () => {
+    const r = await create(e.master, { lines: [crateLine()] });
+    const sm = await e.storeManager();
+    expect(err(await sm.get(`/admin/receipts/${r.body.id}`))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    const list = await sm.get(`/admin/receipts?location_id=${whLoc}`);
+    expect((list.body as { items: unknown[] }).items).toHaveLength(0);
+    const all = await sm.get('/admin/receipts?limit=200');
+    expect((all.body as { items: { id: string }[] }).items.map((x) => x.id)).not.toContain(r.body.id);
+  });
+
+  it('T29 (nhánh phiếu trả): lô đã nằm trên phiếu trả nhà cung cấp ⇒ không hủy phiếu nhận', async () => {
+    const r = await create(e.master, { lines: [crateLine({ invoice_price_per_kg: 30000 })] });
+    const d = (await e.master.post(`/admin/receipts/${r.body.id}/complete`, { version: r.body.version })).body as Body;
+    const batch = d.lines[0]?.batch?.id as string;
+    const ret = randomUUID();
+    await e.db.q(
+      `INSERT INTO core.supplier_returns (id, code, supplier_id, location_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
+      [ret, `PT${ymd()}-${Math.floor(Math.random() * 900000) + 1}`, supplierId, whLoc, e.masterId],
+    );
+    await e.db.q(
+      `INSERT INTO core.supplier_return_lines (id, return_id, batch_id, sku_id, qty_g) VALUES ($1, $2, $3, $4, 1000)`,
+      [randomUUID(), ret, batch, grape],
+    );
+    const c = await e.master.post(`/admin/receipts/${d.id}/cancel`, { version: d.version, reason: 'Nhập nhầm' });
+    expect(err(c)).toEqual([422, 'DOCUMENT_HAS_DOWNSTREAM']);
   });
 });

@@ -12080,10 +12080,12 @@ components:
       type: object
       required: [version]
       additionalProperties: false
+      minProperties: 2
       properties:
         version:
           type: integer
           minimum: 0
+          maximum: 2000000000
         supplier_id:
           type: string
           format: uuid
@@ -12107,6 +12109,7 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2000000000
         line:
           $ref: '#/components/schemas/ReceiptLineInput'
     ReceiptLineUpdateRequest:
@@ -12117,6 +12120,7 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2000000000
         line:
           $ref: '#/components/schemas/ReceiptLinePatch'
     VersionRequest:
@@ -12128,6 +12132,7 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2000000000
     ReceiptCancelRequest:
       type: object
       required: [version, reason]
@@ -12136,6 +12141,7 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2000000000
         reason:
           type: string
           minLength: 3
@@ -12268,6 +12274,8 @@ components:
                   type: string
                 status:
                   type: string
+                  enum: [ACTIVE, PENDING_COST, DEPLETED, WRITTEN_OFF]
+                  description: 'Đang bán / Chờ giá / Hết hàng / Đã hủy hàng'
     Receipt:
       type: object
       description: 'Phiếu nhận hàng nhà cung cấp (§5.3, §21.3.2).'

@@ -41,7 +41,7 @@ const INCLUDE = {
   receipt: { select: { id: true, code: true } },
   creator: { select: { id: true, email: true, staff: { select: { fullName: true } } } },
   lines: {
-    orderBy: { createdAt: 'asc' },
+    orderBy: { id: 'asc' }, // UUID v7: thứ tự thêm (created_at trùng nhau trong một transaction)
     include: {
       batch: {
         select: {
@@ -132,7 +132,10 @@ export class SupplierReturnsService {
     if (b.receipt_id) await this.assertReceipt(b.receipt_id, b.supplier_id);
     if ((b.lines?.length ?? 0) > MAX_LINES) throw invalid(`Một phiếu trả tối đa ${MAX_LINES} dòng`);
     const lines = [];
-    for (const l of b.lines ?? []) lines.push(await this.lineData(l, b.supplier_id, b.receipt_id ?? null));
+    if (new Set((b.lines ?? []).map((l) => l.batch_id)).size !== (b.lines ?? []).length)
+      throw invalid('Một lô chỉ ghi một dòng trên phiếu trả', { field: 'lines' });
+    for (const l of b.lines ?? [])
+      lines.push(await this.lineData(l, b.supplier_id, b.receipt_id ?? null, b.location_id));
     const id = uuidv7();
     const [code] = await nextCodes(this.tx, 'PT', 1); // bộ đếm sau cùng (ERD §6.2)
     await this.tx.supplierReturn.create({
@@ -175,7 +178,7 @@ export class SupplierReturnsService {
     if (r.lines.length >= MAX_LINES) throw invalid(`Một phiếu trả tối đa ${MAX_LINES} dòng`);
     if (r.lines.some((x) => x.batchId === l.batch_id))
       throw invalid('Lô đã có trên phiếu — sửa dòng thay vì thêm', { field: 'batch_id' });
-    const d = await this.lineData(l, r.supplierId, r.receiptId);
+    const d = await this.lineData(l, r.supplierId, r.receiptId, r.locationId);
     await this.tx.supplierReturnLine.create({ data: { id: uuidv7(), returnId: id, ...d } });
     return this.afterLineChange(id, 'supplier_return.line_add');
   }
@@ -194,6 +197,7 @@ export class SupplierReturnsService {
       },
       r.supplierId,
       r.receiptId,
+      r.locationId,
     );
     await this.tx.supplierReturnLine.update({
       where: { id: lineId },
@@ -225,17 +229,45 @@ export class SupplierReturnsService {
       select: { batchId: true, onHandG: true, onHandUnits: true },
     });
     const byBatch = new Map(bal.map((x) => [x.batchId, x]));
+    // đã trả trước đó (phiếu trả khác đã hoàn thành) — đọc SAU khi khóa lô
+    const prior = await this.tx.supplierReturnLine.findMany({
+      where: { batchId: { in: batchIds }, returnId: { not: id }, supplierReturn: { status: 'COMPLETED' } },
+      select: { batchId: true, qtyG: true, qtyUnits: true, refundLandedAmount: true },
+    });
+    const priorOf = (batchId: string) =>
+      prior
+        .filter((x) => x.batchId === batchId)
+        .reduce((s, x) => ({ g: s.g + x.qtyG, u: s.u + x.qtyUnits, refund: s.refund + x.refundLandedAmount }), {
+          g: 0,
+          u: 0,
+          refund: 0n,
+        });
     const moves: Prisma.StockMovementUncheckedCreateInput[] = [];
     const today = new Date(vnDay());
     for (const l of [...fresh.lines].sort((x, y) => (x.batchId < y.batchId ? -1 : 1))) {
       const b = l.batch;
       const count = stockBase(b.sku.saleUnitType as SaleUnitType) === 'COUNT';
       const have = byBatch.get(l.batchId);
-      const enough = count ? (have?.onHandUnits ?? 0) >= l.qtyUnits : (have?.onHandG ?? 0n) >= BigInt(l.qtyG);
+      // lô chờ giá: trả trước khi có giá làm giá vốn phần còn lại sai vĩnh viễn ⇒ nhập giá trước (review lát 4)
+      if (b.invoiceAmount == null)
+        throw new AppError('INVALID_STATE_TRANSITION', `Lô ${b.code} chưa có giá nhập — nhập giá trước khi trả`, {
+          batch: b.code,
+        });
+      const pieces = b.sku.saleUnitType === 'PIECE_BY_WEIGHT' && l.qtyUnits > 0;
+      const enough = count
+        ? (have?.onHandUnits ?? 0) >= l.qtyUnits
+        : (have?.onHandG ?? 0n) >= BigInt(l.qtyG) && (!pieces || (have?.onHandUnits ?? 0) >= l.qtyUnits);
       if (!enough)
         throw new AppError('STOCK_INSUFFICIENT', `Lô ${b.code} không đủ tồn tại vị trí trả`, { batch: b.code });
+      const before = priorOf(l.batchId);
+      if (before.refund + l.refundLandedAmount > b.landedExtraAmount)
+        throw invalid(`Lô ${b.code}: tổng chi phí hoàn lại các lần trả vượt chi phí nhập của lô`, { batch: b.code });
+      // tiền hàng phần trả tính lũy kế: làm tròn(tổng đã trả sau) − làm tròn(tổng đã trả trước) ⇒ nhiều lần trả không
+      // trừ quá tiền hàng của lô (review database lát 4)
       const [num, den] = ratio(b, l.qtyG, l.qtyUnits);
-      const goods = b.invoiceAmount == null || den === 0n ? null : roundDiv(b.invoiceAmount * num, den);
+      const [was] = ratio(b, before.g, before.u);
+      const cum = (n: bigint) => (n === 0n ? 0n : roundDiv((b.invoiceAmount as bigint) * n, den));
+      const goods = den === 0n ? 0n : cum(was + num) - cum(was);
       moves.push({
         id: uuidv7(),
         businessDate: today,
@@ -246,7 +278,7 @@ export class SupplierReturnsService {
         qtyG: count ? 0n : -BigInt(l.qtyG),
         qtyUnits: count || b.sku.saleUnitType === 'PIECE_BY_WEIGHT' ? -l.qtyUnits : 0,
         // giá vốn xuất = tiền hàng phần trả + chi phí hoàn lại; lô chờ giá ⇒ NULL
-        costAmount: goods == null ? null : -(goods + l.refundLandedAmount),
+        costAmount: -(goods + l.refundLandedAmount),
         sourceType: 'supplier_return',
         sourceId: id,
         sourceLineId: l.id,
@@ -328,7 +360,7 @@ export class SupplierReturnsService {
     return refundable === 0n || den === 0n ? 0n : roundDiv(refundable * num, den);
   }
 
-  private async lineData(l: ReturnLineInput, supplierId: string, receiptId: string | null) {
+  private async lineData(l: ReturnLineInput, supplierId: string, receiptId: string | null, locationId: string) {
     const b = await this.tx.inventoryBatch.findUnique({
       where: { id: l.batch_id },
       select: INCLUDE.lines.include.batch.select,
@@ -342,9 +374,17 @@ export class SupplierReturnsService {
       throw invalid('Lô không phải của nhà cung cấp trên phiếu trả', { field: 'batch_id' });
     if (receiptId && b.receiptLine?.receiptId !== receiptId)
       throw invalid('Lô không thuộc phiếu nhận đã chọn', { field: 'batch_id' });
+    // chỉ trả lô đang có ở vị trí trả — lô nơi khác coi như không thấy (không dò được lượng nhập — review lát 4)
+    const here = await this.tx.stockBalance.findUnique({
+      where: { locationId_batchId: { locationId, batchId: b.id } },
+    });
+    if (!here) throw invalid('Không tìm thấy lô ở vị trí trả', { field: 'batch_id' });
     const count = stockBase(b.sku.saleUnitType as SaleUnitType) === 'COUNT';
     const qtyG = count ? 0 : (l.qty_g ?? 0);
-    const qtyUnits = l.qty_units ?? 0;
+    // số quả chỉ có nghĩa với hàng đếm và "quả theo cân"; hàng cân khác bỏ qua
+    const qtyUnits = count || b.sku.saleUnitType === 'PIECE_BY_WEIGHT' ? (l.qty_units ?? 0) : 0;
+    if (!count && qtyUnits > b.qtyInUnits)
+      throw invalid('Số quả trả lớn hơn số quả đã nhập của lô', { field: 'qty_units' });
     if (count ? qtyUnits <= 0 : qtyG <= 0)
       throw invalid(count ? 'Hàng đếm phải ghi số lượng trả' : 'Hàng cân phải ghi khối lượng trả (gam)', {
         field: count ? 'qty_units' : 'qty_g',
@@ -402,6 +442,7 @@ export class SupplierReturnsService {
     const s = await this.tx.$queryRaw<{ archived: boolean }[]>`
       SELECT archived_at IS NOT NULL AS archived FROM core.suppliers WHERE id = ${id}::uuid FOR SHARE`;
     if (!s.length) throw invalid('Không tìm thấy nhà cung cấp', { field: 'supplier_id' });
+    if (s[0]?.archived) throw invalid('Nhà cung cấp đã lưu trữ', { field: 'supplier_id' });
   }
 
   private async assertLocation(id: string) {

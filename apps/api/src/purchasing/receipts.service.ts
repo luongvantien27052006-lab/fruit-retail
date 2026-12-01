@@ -572,7 +572,9 @@ export class ReceiptsService {
           AND (EXISTS (SELECT 1 FROM core.stock_movements m
                         WHERE m.batch_id = b.id AND NOT (m.source_type = 'goods_receipt' AND m.source_id = ${id}::uuid)
                           AND m.source_type <> 'batch_cost')
-               OR EXISTS (SELECT 1 FROM core.supplier_return_lines s WHERE s.batch_id = b.id))
+               -- phiếu trả đã hủy không chặn (phiếu tạm vẫn chặn — đang định trả lô này)
+               OR EXISTS (SELECT 1 FROM core.supplier_return_lines s JOIN core.supplier_returns sr ON sr.id = s.return_id
+                           WHERE s.batch_id = b.id AND sr.status <> 'CANCELLED'))
         ORDER BY b.code`;
       if (downstream.length)
         throw new AppError(

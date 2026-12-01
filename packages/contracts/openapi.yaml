@@ -13377,7 +13377,7 @@ components:
             $ref: '#/components/schemas/SupplierReturnLineInput'
     SupplierReturnUpdateRequest:
       type: object
-      required: [version]
+      required: [version, reason]
       additionalProperties: false
       properties:
         version:

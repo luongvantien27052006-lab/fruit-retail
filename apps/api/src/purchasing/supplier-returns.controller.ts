@@ -22,7 +22,10 @@ const Create = z
     lines: z.array(Line).max(200).optional(),
   })
   .strict();
-const Update = z.object({ version, reason: optText(500) }).strict();
+const Update = z
+  .object({ version, reason: optText(500) })
+  .strict()
+  .refine((b) => b.reason !== undefined, 'cần ghi lý do (để trống bằng null)');
 const LineAdd = z.object({ version, line: Line }).strict();
 const LineUpdate = z
   .object({ version, line: z.object(lineFields).strict() })

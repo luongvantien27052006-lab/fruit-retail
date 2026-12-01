@@ -157,6 +157,22 @@ describe('Trả hàng nhà cung cấp + tem lô (CP05 lát 4)', () => {
       `INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'STORAGE', 'KHO', 'Kho')`,
       [shopLoc, sm.storeId],
     );
+    // lô chưa có ở kho cửa hàng ⇒ không thấy; chuyển 500 gam về cửa hàng (luồng điều chuyển CP06 ⇒ ghi thẳng sổ kho)
+    expect(
+      err(
+        await sm.post('/admin/supplier-returns', {
+          supplier_id: supplierId,
+          location_id: shopLoc,
+          lines: [{ batch_id: batch, qty_g: 100 }],
+        }),
+      ),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    await e.db.q(
+      `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, cost_amount,
+         source_type, source_id, created_by)
+       VALUES ($1, current_date, $2, $3, $4, 'TRANSFER_IN', 500, 15000, 'transfer', $5, $6)`,
+      [randomUUID(), shopLoc, batch, grape, randomUUID(), e.masterId],
+    );
     const mine = await sm.post('/admin/supplier-returns', {
       supplier_id: supplierId,
       location_id: shopLoc,
@@ -176,6 +192,59 @@ describe('Trả hàng nhà cung cấp + tem lô (CP05 lát 4)', () => {
     expect(
       (await sm.post(`/admin/supplier-returns/${(ok.body as Ret).id}/cancel`, { version: 0, reason: 'abc' })).status,
     ).toBe(403);
+  });
+
+  it('lô chờ giá không trả được tới khi có giá; trùng lô trong một phiếu ⇒ 400; trả nhiều lần không trừ quá tiền hàng; trần chi phí hoàn lại lũy kế', async () => {
+    // lô chờ giá (không giá nhập, không chi phí)
+    const r0 = (
+      await e.master.post('/admin/receipts', {
+        supplier_id: supplierId,
+        location_id: whLoc,
+        lines: [{ sku_id: grape, containers: 0, gross_g: 3000 }],
+      })
+    ).body as { id: string; version: number };
+    const d0 = (await e.master.post(`/admin/receipts/${r0.id}/complete`, { version: r0.version })).body as {
+      lines: { batch: { id: string } }[];
+    };
+    const pending = d0.lines[0]?.batch.id as string;
+    const p = (await create([{ batch_id: pending, qty_g: 1000 }])).body as Ret;
+    expect(err(await e.master.post(`/admin/supplier-returns/${p.id}/complete`, { version: p.version }))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    expect(
+      err(
+        await create([
+          { batch_id: batch, qty_g: 10 },
+          { batch_id: batch, qty_g: 20 },
+        ]),
+      ),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    // lô 3.000 gam, tiền hàng 101đ: trả 3 lần × 1.000 gam ⇒ 34 + 33 + 34 = đúng 101 (không 34 × 3 = 102)
+    const [bv] = await e.db.q(`SELECT version FROM core.inventory_batches WHERE id = $1`, [pending]);
+    expect(
+      (await e.master.post(`/admin/batches/${pending}/cost`, { version: bv?.['version'], invoice_amount: 101 })).status,
+    ).toBe(200);
+    const costs: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const x = (await create([{ batch_id: pending, qty_g: 1000 }])).body as Ret;
+      const done = await e.master.post(`/admin/supplier-returns/${x.id}/complete`, { version: x.version });
+      expect(done.status).toBe(200);
+      const [mv] = await e.db.q(
+        `SELECT cost_amount::int AS c FROM core.stock_movements WHERE source_type = 'supplier_return' AND source_id = $1`,
+        [x.id],
+      );
+      costs.push(-(mv?.['c'] as number));
+    }
+    expect(costs.reduce((s, x) => s + x, 0)).toBe(101);
+    // trần chi phí hoàn lại lũy kế: lô chính có chi phí nhập 600.000; trả lần 1 hoàn 590.000, lần 2 hoàn 20.000 ⇒ vượt
+    const a = (await create([{ batch_id: batch, qty_g: 100, refund_landed_amount: 590000 }])).body as Ret;
+    expect((await e.master.post(`/admin/supplier-returns/${a.id}/complete`, { version: a.version })).status).toBe(200);
+    const b2 = (await create([{ batch_id: batch, qty_g: 100, refund_landed_amount: 20000 }])).body as Ret;
+    expect(err(await e.master.post(`/admin/supplier-returns/${b2.id}/complete`, { version: b2.version }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
   });
 
   it('tem lô: trang HTML có mã QR + mã lô, thoát ký tự HTML, CSP không script; lô ngoài phạm vi ⇒ 404', async () => {

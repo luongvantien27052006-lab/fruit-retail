@@ -107,7 +107,8 @@ export class BatchesService {
       include: BATCH_INCLUDE,
     });
     if (rows.length !== new Set(q.batch_ids).size) throw notFound();
-    const order = new Map(q.batch_ids.map((id, i) => [id, i]));
+    const order = new Map<string, number>();
+    q.batch_ids.forEach((id, i) => order.has(id) || order.set(id, i)); // thứ tự theo lần xuất hiện đầu
     rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     const cells: string[] = [];
     for (const b of rows) {

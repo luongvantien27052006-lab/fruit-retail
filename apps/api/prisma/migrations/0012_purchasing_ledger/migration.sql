@@ -428,7 +428,8 @@ ALTER TABLE core.inventory_batches
     AND (stop_sell_app_date IS NULL OR expiry_date IS NULL OR stop_sell_app_date <= expiry_date)),
   ADD CONSTRAINT inventory_batches_cost CHECK (
     (invoice_amount IS NULL OR invoice_amount BETWEEN 0 AND 1000000000000) AND landed_extra_amount BETWEEN 0 AND 1000000000000
-    AND (status <> 'PENDING_COST' OR invoice_amount IS NULL)),
+    AND (status <> 'PENDING_COST' OR invoice_amount IS NULL)
+    AND (status <> 'ACTIVE' OR invoice_amount IS NOT NULL)),  -- lô chưa có giá phải hiện là "chờ giá"
   ADD CONSTRAINT inventory_batches_ripeness CHECK (ripeness_stage IS NULL OR ripeness_stage BETWEEN 1 AND 5),
   ADD CONSTRAINT inventory_batches_brix CHECK (brix_avg_x10 IS NULL OR brix_avg_x10 BETWEEN 0 AND 400);
 
@@ -456,7 +457,7 @@ ALTER TABLE core.stock_movements
   ADD CONSTRAINT stock_movements_source_type CHECK (source_type ~ '^[a-z_]{1,40}$'),
   ADD CONSTRAINT stock_movements_sign CHECK (
     CASE
-      WHEN movement_type = 'COST_ADJUST' THEN qty_g = 0 AND qty_units = 0 AND cost_amount IS NOT NULL
+      WHEN movement_type = 'COST_ADJUST' THEN qty_g = 0 AND qty_units = 0 AND cost_amount IS NOT NULL AND cost_amount <> 0
       -- giá vốn cùng chiều với lượng (NULL ⇒ lô chờ giá)
       WHEN movement_type IN ('PURCHASE_IN', 'TRANSFER_IN', 'RETURN_IN', 'PROCESS_OUTPUT', 'OPENING_BALANCE') THEN
         (qty_g <> 0 OR qty_units <> 0) AND
@@ -638,12 +639,16 @@ END $$;
 CREATE OR REPLACE FUNCTION core.inventory_batches_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
-DECLARE l_sku uuid; r_supplier uuid;
+DECLARE l_sku uuid; r_supplier uuid; r_status core."DocumentStatus";
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.receipt_line_id IS NOT NULL THEN
-      SELECT l.sku_id, r.supplier_id INTO l_sku, r_supplier
+      SELECT l.sku_id, r.supplier_id, r.status INTO l_sku, r_supplier, r_status
         FROM core.goods_receipt_lines l JOIN core.goods_receipts r ON r.id = l.receipt_id WHERE l.id = NEW.receipt_line_id;
+      -- lô tạo SAU khi phiếu hoàn thành (dòng đã khóa ⇒ mặt hàng của dòng không đổi được nữa)
+      IF r_status IS DISTINCT FROM 'COMPLETED' THEN
+        RAISE EXCEPTION 'inventory_batches: phiếu nhận chưa hoàn thành' USING ERRCODE = '23514';
+      END IF;
       IF l_sku IS DISTINCT FROM NEW.sku_id OR r_supplier IS DISTINCT FROM NEW.supplier_id THEN
         RAISE EXCEPTION 'inventory_batches: mặt hàng / nhà cung cấp không khớp dòng nhận' USING ERRCODE = '23514';
       END IF;
@@ -795,9 +800,15 @@ CREATE OR REPLACE FUNCTION core.inventory_batches_cost_check() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    -- lô mới mang sẵn chi phí nhập ⇒ phải có phân bổ tương ứng trong cùng transaction
+    IF NEW.landed_extra_amount <> 0 THEN PERFORM core.inventory_batch_landed_check(NEW.id); END IF;
+    RETURN NULL;
+  END IF;
   IF NEW.landed_extra_amount IS DISTINCT FROM OLD.landed_extra_amount THEN
     PERFORM core.inventory_batch_landed_check(NEW.id);
   END IF;
+  -- "cùng transaction": stock_movements_guard đặt created_at := now() = thời điểm bắt đầu transaction
   IF OLD.invoice_amount IS NOT NULL AND NEW.invoice_amount IS DISTINCT FROM OLD.invoice_amount
      AND NOT EXISTS (SELECT 1 FROM core.stock_movements
                       WHERE batch_id = NEW.id AND movement_type = 'COST_ADJUST' AND created_at = now()) THEN
@@ -806,6 +817,8 @@ BEGIN
   RETURN NULL;
 END $$;
 CREATE CONSTRAINT TRIGGER inventory_batches_cost_check AFTER UPDATE OF invoice_amount, landed_extra_amount
+  ON core.inventory_batches DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION core.inventory_batches_cost_check();
+CREATE CONSTRAINT TRIGGER inventory_batches_cost_check_insert AFTER INSERT
   ON core.inventory_batches DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION core.inventory_batches_cost_check();
 CREATE CONSTRAINT TRIGGER landed_cost_balanced AFTER INSERT ON core.landed_cost_allocations
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION core.landed_cost_balanced();

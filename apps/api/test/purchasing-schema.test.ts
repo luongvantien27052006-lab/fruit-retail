@@ -222,11 +222,18 @@ describe('0012_purchasing_ledger', () => {
     );
     return r;
   };
-  /** phiếu tạm + một dòng + lô gắn dòng đó (lô thuộc phiếu — điều kiện phân bổ chi phí) */
-  const receiptBatch = async (r: string, lineNo: number) => {
-    const l = id();
-    await line(r, { id: l, line_no: lineNo });
-    return batch(skuId, { line: l });
+  /** phiếu tạm + n dòng ⇒ hoàn thành ⇒ mỗi dòng một lô (lô thuộc phiếu — điều kiện phân bổ chi phí) */
+  const receiptBatches = async (r: string, n: number) => {
+    const lines: string[] = [];
+    for (let i = 1; i <= n; i++) {
+      const l = id();
+      await line(r, { id: l, line_no: i });
+      lines.push(l);
+    }
+    await app(`UPDATE core.goods_receipts SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [r, userId]);
+    const out: string[] = [];
+    for (const l of lines) out.push(await batch(skuId, { line: l }));
+    return out;
   };
   const ret = async () => {
     const r = id();
@@ -321,8 +328,7 @@ describe('0012_purchasing_ledger', () => {
 
   it('chi phí nhập: tổng phần phân bổ phải đúng số tiền khoản và khớp chi phí của lô (kiểm lúc COMMIT); phân bổ không sửa / xóa', async () => {
     const r = await receipt();
-    const b1 = await receiptBatch(r, 1);
-    const b2 = await receiptBatch(r, 2);
+    const [b1, b2] = (await receiptBatches(r, 2)) as [string, string];
     const e = id();
     const ok = await tx(async (q) => {
       await q(
@@ -383,7 +389,7 @@ describe('0012_purchasing_ledger', () => {
 
   it('chi phí nhập: không phân bổ sang lô của phiếu khác; không sửa thẳng chi phí lô; phiếu đã hủy không nhận phân bổ', async () => {
     const r = await receipt();
-    const own = await receiptBatch(r, 1);
+    const [own] = (await receiptBatches(r, 1)) as [string];
     const foreign = await batch(); // lô không thuộc phiếu r
     const allocate = (entry: string, b: string, type = 'KHAC') =>
       tx(async (q) => {
@@ -414,7 +420,6 @@ describe('0012_purchasing_ledger', () => {
              VALUES ($1, $2, 'PHI_CHO', 500, 'EQUAL', 'OTHER', $3)`,
       [late, r, userId],
     );
-    await app(`UPDATE core.goods_receipts SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [r, userId]);
     await app(
       `UPDATE core.goods_receipts SET status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Nhập nhầm' WHERE id = $1`,
       [r, userId],
@@ -446,7 +451,22 @@ describe('0012_purchasing_ledger', () => {
     const r = await receipt();
     const l = id();
     await line(r, { id: l });
+    await expect(batch(skuId, { line: l })).rejects.toThrow(/phiếu nhận chưa hoàn thành/);
+    await app(`UPDATE core.goods_receipts SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [r, userId]);
     await expect(batch(otherSku, { line: l })).rejects.toThrow(/không khớp dòng nhận/);
+    // lô chưa có giá không được để "đang bán"; lô mới mang sẵn chi phí nhập mà không có phân bổ ⇒ rollback
+    await expect(batch(skuId, { invoice: null })).rejects.toThrow(/inventory_batches_cost/);
+    await expect(
+      tx((q) =>
+        q(
+          `INSERT INTO core.inventory_batches (id, code, sku_id, received_at, qty_in_g, invoice_amount, landed_extra_amount)
+           VALUES ($1, $2, $3, now(), 10, 100, 777)`,
+          [id(), `B261201-${++seq}`, skuId],
+        ),
+      ),
+    ).rejects.toThrow(/lệch tổng phân bổ/);
+    // điều chỉnh giá vốn bằng 0 không được tính
+    await expect(move(app, { batch: p, type: 'COST_ADJUST', g: 0, cost: 0 })).rejects.toThrow(/stock_movements_sign/);
     // giá vốn cùng chiều lượng
     await expect(move(app, { batch: p, g: 10, cost: -5 })).rejects.toThrow(/stock_movements_sign/);
   });
@@ -520,8 +540,8 @@ describe('0012_purchasing_ledger', () => {
     ).rejects.toThrow(/goods_receipts_code/);
     await expect(
       app(
-        `INSERT INTO core.inventory_batches (id, code, sku_id, received_at, qty_in_g, expiry_date, alert_date)
-         VALUES ($1, 'B261201-999', $2, now(), 10, '2026-12-05', '2026-12-09')`,
+        `INSERT INTO core.inventory_batches (id, code, sku_id, received_at, qty_in_g, expiry_date, alert_date, status)
+         VALUES ($1, 'B261201-999', $2, now(), 10, '2026-12-05', '2026-12-09', 'PENDING_COST')`,
         [id(), skuId],
       ),
     ).rejects.toThrow(/inventory_batches_dates/);

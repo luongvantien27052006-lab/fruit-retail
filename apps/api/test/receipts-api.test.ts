@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Client as PgClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { vnDay } from '../src/purchasing/purchasing-db';
 import { invoiceAmount } from '../src/purchasing/receipts.service';
@@ -323,6 +324,32 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
       reason: 'lần hai',
     });
     expect(err(twice)).toEqual([409, 'INVALID_STATE_TRANSITION']);
+  });
+
+  it('hủy phiếu song song với bán sỉ cùng lô (chưa commit): hủy chờ, thấy phát sinh ⇒ 422, không khóa chết', async () => {
+    const r = await create(e.master, { lines: [crateLine({ invoice_price_per_kg: 40000 })] });
+    const d = (await e.master.post(`/admin/receipts/${r.body.id}/complete`, { version: r.body.version })).body as Body;
+    const batch = d.lines[0]?.batch?.id as string;
+    const c = new PgClient({ connectionString: e.db.roleUrl('app_rw') });
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, cost_amount,
+           source_type, source_id, created_by)
+         VALUES ($1, current_date, $2, $3, $4, 'SALE_WHOLESALE', -500, -20000, 'wholesale_order', $5, $6)`,
+        [randomUUID(), whLoc, batch, grape, randomUUID(), e.masterId],
+      );
+      const pending = e.master
+        .post(`/admin/receipts/${d.id}/cancel`, { version: d.version, reason: 'Nhập nhầm' })
+        .then((x) => x);
+      await new Promise((res) => setTimeout(res, 500)); // hủy đang chờ khóa lô
+      await c.query('COMMIT');
+      expect(err(await pending)).toEqual([422, 'DOCUMENT_HAS_DOWNSTREAM']);
+    } finally {
+      await c.end();
+    }
+    expect(await balance(batch)).toMatchObject({ g: 14120 });
   });
 
   it('danh sách: lọc trạng thái + trang sau', async () => {

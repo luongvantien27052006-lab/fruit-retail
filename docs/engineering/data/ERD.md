@@ -331,6 +331,11 @@ chưa có lệnh của Tiến.
 chứng từ gốc (đơn / phiếu) → `payments` → `push_deals` → `push_deal_zones` → `push_deal_customer_usage` →
 `stock_availability` → `stock_balances` (location_id, batch_id tăng dần) → `stock_reservations` → số dư
 (`wholesale_customers`, `shippers`) → `inventory_batches` (đổi status) → `code_sequences` **cuối cùng**.
+Sổ kho (CP05, review database lát 2): mọi INSERT `stock_movements` / `supplier_return_lines` lấy ngầm `FOR KEY SHARE` trên
+`inventory_batches` (khóa ngoại) TRƯỚC khi trigger chạm `stock_balances` ⇒ luồng cần **khóa lô `FOR UPDATE`** (hủy chứng
+từ — T29, sửa giá lô) phải khóa lô (id tăng dần) **trước** mọi khóa số dư; không khóa số dư rồi mới khóa lô. Hoàn thành
+phiếu nhận lấy `code_sequences` ('B') trước khi chèn phát sinh của lô MỚI — an toàn vì số dư lô mới chưa ai giữ được;
+luồng sau (sơ chế, tách lô — CP06+) nếu lấy bộ đếm 'B' khi đang giữ khóa ghi trên `skus` / `locations` phải xem lại.
 
 Danh mục & giá (CP04): `skus` (sku_id tăng dần; khóa dòng SKU cả khi chỉ đổi giá cửa hàng / giá đơn vị) → `sku_units` (id) →
 `stores` (`FOR SHARE`, id tăng dần — chặn lưu trữ cửa hàng song song) → `store_prices` (store_id, kể cả INSERT/DELETE) → INSERT `price_change_logs` (lát 3: ghi CUỐI transaction, sau mọi dòng giá của cả lô) (advisory `price:<khóa>`) — **không** ghi log

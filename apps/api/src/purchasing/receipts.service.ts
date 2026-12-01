@@ -122,8 +122,8 @@ export function invoiceAmount(l: {
  * Phiếu nhận hàng nhà cung cấp (CP05 lát 2 — SPEC §5.3, §21.3.2, §21.3.7). Một API cho web quản lý và app nhân viên kho
  * (NC-34). Vòng đời: phiếu tạm (sửa / xóa được, chưa ghi kho) ⇒ hoàn thành (mỗi dòng đạt tạo 1 lô + ghi `PURCHASE_IN`) ⇒
  * hủy (bút toán đảo; chặn khi hàng của phiếu đã xuất tiếp — T29). Giá nhập: ghi cần `purchase_price:write`, xem cần
- * `purchase_price:read`; dòng không có giá ⇒ lô "chờ giá". Thứ tự khóa: phiếu (FOR UPDATE) → số dư (vị trí, lô tăng dần)
- * → lô → bộ đếm mã.
+ * `purchase_price:read`; dòng không có giá ⇒ lô "chờ giá". Thứ tự khóa: phiếu (FOR UPDATE) → lô (FOR UPDATE khi hủy)
+ * → số dư (vị trí, lô tăng dần — qua trigger sổ kho) → bộ đếm mã.
  */
 @Injectable()
 export class ReceiptsService {
@@ -444,7 +444,7 @@ export class ReceiptsService {
   /**
    * Hủy phiếu đã hoàn thành (Master — NC-36): ghi bút toán đảo cho mọi `PURCHASE_IN` của phiếu, lô về "hết hàng". Chặn
    * (T29) khi bất kỳ lô nào của phiếu đã có phát sinh khác (bán, chuyển, trả, điều chỉnh giá…) hoặc nằm trên phiếu trả nhà
-   * cung cấp. Khóa số dư của các lô TRƯỚC khi kiểm ⇒ phát sinh xuất song song phải chờ (không lọt giữa kiểm và đảo).
+   * cung cấp. Khóa các lô (FOR UPDATE) TRƯỚC khi kiểm ⇒ phát sinh song song của lô phải chờ (không lọt giữa kiểm và đảo).
    */
   async cancel(id: string, version: number, reason: string) {
     const p = this.principal();
@@ -454,7 +454,8 @@ export class ReceiptsService {
     if (before.version !== version) throw versionConflict(before.version);
     const batchIds = before.lines.flatMap((l) => (l.batch ? [l.batch.id] : []));
     if (batchIds.length) {
-      await this.tx.$executeRaw`SELECT core.lock_stock_balances(${batchIds}::uuid[])`;
+      // Khóa LÔ trước (không khóa số dư): mọi phát sinh của lô (mọi vị trí, cả điều chỉnh giá) và dòng phiếu trả đều lấy
+      // KEY SHARE trên lô qua khóa ngoại TRƯỚC khi chạm số dư ⇒ FOR UPDATE trên lô là điểm tuần tự hóa, không vòng chờ.
       await this.tx.$queryRaw`
         SELECT 1 FROM core.inventory_batches WHERE id = ANY(${batchIds}::uuid[]) ORDER BY id FOR UPDATE`;
       const downstream = await this.tx.$queryRaw<{ code: string }[]>`

@@ -543,16 +543,6 @@ BEGIN
   RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION core.stock_balances_apply() FROM PUBLIC;
--- Khóa số dư của các lô (thứ tự vị trí, lô tăng dần) trước khi kiểm "đã xuất tiếp" (hủy chứng từ — T29). app_rw không có
--- quyền UPDATE trên stock_balances nên không tự SELECT … FOR UPDATE được; hàm chỉ khóa, không đọc / ghi dữ liệu.
-CREATE OR REPLACE FUNCTION core.lock_stock_balances(p_batch_ids uuid[]) RETURNS void
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-AS $$
-BEGIN
-  PERFORM 1 FROM core.stock_balances WHERE batch_id = ANY (p_batch_ids) ORDER BY location_id, batch_id FOR UPDATE;
-END $$;
-REVOKE ALL ON FUNCTION core.lock_stock_balances(uuid[]) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION core.lock_stock_balances(uuid[]) TO app_rw;
 CREATE TRIGGER stock_balances_apply AFTER INSERT ON core.stock_movements
   FOR EACH ROW EXECUTE FUNCTION core.stock_balances_apply();
 

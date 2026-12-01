@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '../../../components/Alert';
 import { BatchLabelPrint } from '../../../components/BatchLabelPrint';
 import { bff } from '../../../lib/client/api';
@@ -11,7 +11,9 @@ import {
   PAYER_VI,
   QC_VI,
   grams,
+  intField,
   newId,
+  reloadOnConflict,
   viDay,
   vnd,
 } from '../../../lib/client/purchasing';
@@ -26,14 +28,8 @@ import type {
 } from '../../../lib/client/types';
 import { useAction } from '../../../lib/client/use-action';
 
-/** số nguyên từ ô nhập ('' ⇒ undefined; sai ⇒ NaN để báo lỗi) */
-const num = (v: FormDataEntryValue | null): number | undefined => {
-  const s = String(v ?? '')
-    .trim()
-    .replace(/[.\s]/g, '');
-  if (!s) return undefined;
-  return /^\d+$/.test(s) ? Number(s) : NaN;
-};
+/** tiền: cho phép dấu chấm phân tách hàng nghìn */
+const num = (v: FormDataEntryValue | null) => intField(v, true);
 
 /** Một phiếu nhận: dòng hàng (cân, đếm, kiểm hàng, giá), chi phí nhập, hoàn thành / hủy, in tem lô (§5.3, §5.4). */
 export function ReceiptDetail({
@@ -51,6 +47,8 @@ export function ReceiptDetail({
   const [costTypes, setCostTypes] = useState<LandedCostType[] | null>(null);
   const [editing, setEditing] = useState<ReceiptLine | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  /** đổi sau mỗi lần thêm dòng ⇒ form thêm dòng trống lại (không giữ cân / giá của dòng trước) */
+  const [formRev, setFormRev] = useState(0);
   const a = useAction();
 
   const load = useCallback(async () => {
@@ -73,6 +71,8 @@ export function ReceiptDetail({
     },
     [onChanged],
   );
+  /** mọi thao tác ghi: người khác vừa sửa phiếu (409) ⇒ tải lại phiếu rồi báo */
+  const run = useCallback((fn: () => Promise<unknown>) => a.run(() => reloadOnConflict(fn, load)), [a.run, load]);
 
   if (!r)
     return (
@@ -97,7 +97,7 @@ export function ReceiptDetail({
     }));
     if (manual.some((m) => m.shares.some((s) => Number.isNaN(s.amount))))
       return a.setErr('Số tiền chỉ định tay phải là số nguyên');
-    void a.run(async () => {
+    void run(async () => {
       const x = await bff<Receipt>(`/api/admin/receipts/${r.id}/complete`, 'POST', {
         version: r.version,
         ...(manual.length ? { manual_allocations: manual } : {}),
@@ -127,7 +127,7 @@ export function ReceiptDetail({
       </p>
       {!r.can_see_price && (
         <p className="muted">
-          Bạn không có quyền xem giá nhập — dòng không ghi giá sẽ tạo lô "chờ giá", Master nhập giá sau.
+          Bạn không có quyền xem giá nhập — dòng không ghi giá sẽ tạo lô "chờ giá", Master Admin nhập giá sau.
         </p>
       )}
 
@@ -137,9 +137,9 @@ export function ReceiptDetail({
             <tr>
               <th>Dòng</th>
               <th>Mặt hàng</th>
-              <th>Thùng × bì</th>
-              <th>Cả bì</th>
-              <th>Tịnh</th>
+              <th>Số thùng × bì mỗi thùng</th>
+              <th>Cân cả bì</th>
+              <th>Khối lượng tịnh</th>
               <th>Số đếm</th>
               <th>Kiểm hàng</th>
               <th>Nhận</th>
@@ -199,7 +199,12 @@ export function ReceiptDetail({
                 <td>
                   {draft && (
                     <div className="row">
-                      <button type="button" className="secondary" onClick={() => setEditing(l)}>
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-label={`Sửa dòng ${l.line_no}`}
+                        onClick={() => setEditing(l)}
+                      >
                         Sửa
                       </button>
                       <button
@@ -208,7 +213,7 @@ export function ReceiptDetail({
                         disabled={a.busy}
                         aria-label={`Xóa dòng ${l.line_no}`}
                         onClick={() =>
-                          void a.run(async () => {
+                          void run(async () => {
                             apply(
                               await bff<Receipt>(
                                 `/api/admin/receipts/${r.id}/lines/${l.id}?version=${r.version}`,
@@ -240,23 +245,24 @@ export function ReceiptDetail({
 
       {draft && (
         <LineForm
-          key={editing?.id ?? 'new'}
+          key={editing?.id ?? `new-${formRev}`}
           receipt={r}
           line={editing}
           containers={containers}
           busy={a.busy}
-          run={a.run}
+          run={run}
           setErr={a.setErr}
           onSaved={(x) => {
             apply(x);
             setEditing(null);
+            setFormRev((v) => v + 1);
           }}
           onCancelEdit={() => setEditing(null)}
         />
       )}
 
       {r.can_see_price && (
-        <Costs receipt={r} types={costTypes} busy={a.busy} run={a.run} setErr={a.setErr} onSaved={apply} />
+        <Costs receipt={r} types={costTypes} busy={a.busy} run={run} setErr={a.setErr} onSaved={apply} />
       )}
 
       {draft && (
@@ -291,7 +297,7 @@ export function ReceiptDetail({
               disabled={a.busy}
               onClick={() => {
                 if (!window.confirm(`Xóa phiếu tạm ${r.code}?`)) return;
-                void a.run(async () => {
+                void run(async () => {
                   await bff(`/api/admin/receipts/${r.id}`, 'DELETE');
                   onChanged(null, r.id);
                   return `Đã xóa phiếu tạm ${r.code}`;
@@ -308,7 +314,7 @@ export function ReceiptDetail({
         <>
           <div className="row mt12">
             <button type="button" className="secondary" onClick={() => setCancelOpen((v) => !v)}>
-              Hủy phiếu (chỉ Master)…
+              Hủy phiếu (chỉ Master Admin)…
             </button>
           </div>
           {cancelOpen && (
@@ -318,7 +324,7 @@ export function ReceiptDetail({
                 e.preventDefault();
                 const reason = String(new FormData(e.currentTarget).get('reason') ?? '').trim();
                 if (reason.length < 3) return a.setErr('Ghi lý do hủy (tối thiểu 3 ký tự)');
-                void a.run(async () => {
+                void run(async () => {
                   apply(
                     await bff<Receipt>(`/api/admin/receipts/${r.id}/cancel`, 'POST', { version: r.version, reason }),
                   );
@@ -371,6 +377,18 @@ function LineForm({
     line?.invoice_price_per_kg != null ? 'kg' : line?.invoice_price_per_unit != null ? 'unit' : 'none',
   );
 
+  // sửa dòng: tải mặt hàng để có danh sách đơn vị mua (ô chọn đơn vị phải hiện cả khi sửa — review react lát 5)
+  useEffect(() => {
+    if (!line) return;
+    let live = true;
+    bff<Sku>(`/api/admin/skus/${line.sku.id}`)
+      .then((x) => live && setSku(x))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [line]);
+
   async function search() {
     const q = skuQ.trim();
     if (!q) return;
@@ -387,7 +405,6 @@ function LineForm({
     }
     const ints: [string, string][] = [
       ['containers', 'containers'],
-      ['container_tare_g', 'container_tare_g'],
       ['gross_g', 'gross_g'],
       ['units', 'units'],
       ['avg_piece_g', 'avg_piece_g'],
@@ -395,15 +412,30 @@ function LineForm({
       ['rejected_units', 'rejected_units'],
     ];
     for (const [field, key] of ints) {
-      const v = num(f.get(field));
+      const v = intField(f.get(field));
       if (Number.isNaN(v)) return setErr('Các ô số lượng / khối lượng chỉ ghi số nguyên');
       if (v !== undefined) out[key] = v;
       else if (line && (key === 'units' || key === 'avg_piece_g')) out[key] = null;
     }
-    const ct = String(f.get('container_type_id') ?? '');
-    out['container_type_id'] = ct || null;
-    const unit = String(f.get('sku_unit_id') ?? '');
-    if (unit || line) out['sku_unit_id'] = unit || null;
+    // loại thùng + bì: thêm mới gửi đủ; sửa chỉ gửi phần đổi — đổi loại thùng mà không sửa bì ⇒ bỏ bì để máy chủ lấy bì
+    // chuẩn của loại mới; xóa trống ô bì ⇒ gửi lại loại thùng để máy chủ đặt bì chuẩn (review react lát 5)
+    const ct = String(f.get('container_type_id') ?? '') || null;
+    const tare = intField(f.get('container_tare_g'));
+    if (Number.isNaN(tare)) return setErr('Bì chỉ ghi số nguyên (gam)');
+    if (!line) {
+      out['container_type_id'] = ct;
+      if (tare !== undefined) out['container_tare_g'] = tare;
+    } else {
+      const ctChanged = ct !== (line.container_type?.id ?? null);
+      const tareChanged = tare !== undefined && tare !== line.container_tare_g;
+      if (ctChanged || tare === undefined) out['container_type_id'] = ct;
+      if (tareChanged) out['container_tare_g'] = tare;
+    }
+    // đơn vị mua: chỉ khi ô có trên form; sửa chỉ gửi khi đổi (tránh xóa đơn vị của dòng giá theo đơn vị)
+    if (f.has('sku_unit_id')) {
+      const unit = String(f.get('sku_unit_id') ?? '') || null;
+      if (!line || unit !== (line.sku_unit?.id ?? null)) out['sku_unit_id'] = unit;
+    }
     out['qc_result'] = qc;
     if (qc === 'PASS') {
       out['rejected_g'] = 0;
@@ -424,6 +456,7 @@ function LineForm({
     out['expiry_date'] = exp || null;
     const price = num(f.get('price'));
     if (Number.isNaN(price)) return setErr('Giá nhập chỉ ghi số nguyên (đồng)');
+    if (priceMode !== 'none' && price === undefined) return setErr('Ghi giá nhập, hoặc chọn kiểu giá "Chưa có giá"');
     const samePrice =
       !!line &&
       ((priceMode === 'kg' && line.invoice_price_per_kg === price) ||
@@ -450,7 +483,7 @@ function LineForm({
     });
   }
 
-  const units = (sku ?? null)?.units.filter((u) => u.for_purchase && !u.archived_at) ?? [];
+  const units = sku?.units.filter((u) => u.for_purchase && (!u.archived_at || u.id === line?.sku_unit?.id)) ?? [];
   return (
     <form className="mt12" onSubmit={submit}>
       <h3>{line ? `Sửa dòng ${line.line_no} — ${line.sku.name}` : 'Thêm dòng hàng'}</h3>
@@ -565,28 +598,33 @@ function LineForm({
             <input name="reject_reason" maxLength={500} defaultValue={line?.reject_reason ?? ''} />
           </label>
         )}
-        <label>
-          Kiểu giá nhập
-          <select value={priceMode} onChange={(e) => setPriceMode(e.target.value as 'none' | 'kg' | 'unit')}>
-            <option value="none">Chưa có giá (Master nhập sau)</option>
-            <option value="kg">Đồng / kg</option>
-            <option value="unit">Đồng / đơn vị mua (thùng, sọt…)</option>
-          </select>
-        </label>
-        {priceMode !== 'none' && (
-          <label>
-            Giá nhập (đồng)
-            <input
-              name="price"
-              inputMode="numeric"
-              defaultValue={(priceMode === 'kg' ? line?.invoice_price_per_kg : line?.invoice_price_per_unit) ?? ''}
-            />
-          </label>
+        {/* người không có quyền xem giá: không hiện ô giá (để trống ⇒ lô chờ giá) */}
+        {receipt.can_see_price && (
+          <>
+            <label>
+              Kiểu giá nhập
+              <select value={priceMode} onChange={(e) => setPriceMode(e.target.value as 'none' | 'kg' | 'unit')}>
+                <option value="none">Chưa có giá (Master Admin nhập sau)</option>
+                <option value="kg">Đồng / kg</option>
+                <option value="unit">Đồng / đơn vị mua (thùng, sọt…)</option>
+              </select>
+            </label>
+            {priceMode !== 'none' && (
+              <label>
+                Giá nhập (đồng)
+                <input
+                  name="price"
+                  inputMode="numeric"
+                  defaultValue={(priceMode === 'kg' ? line?.invoice_price_per_kg : line?.invoice_price_per_unit) ?? ''}
+                />
+              </label>
+            )}
+          </>
         )}
-        {!line && units.length > 0 && (
+        {units.length > 0 && (
           <label>
             Đơn vị mua
-            <select name="sku_unit_id" defaultValue="">
+            <select name="sku_unit_id" defaultValue={line?.sku_unit?.id ?? ''}>
               <option value="">(không)</option>
               {units.map((u) => (
                 <option key={u.id} value={u.id}>
@@ -632,6 +670,11 @@ function Costs({
   onSaved: (r: Receipt) => void;
 }) {
   const [type, setType] = useState('');
+  /**
+   * id khoản do máy khách sinh, GIỮ NGUYÊN khi gửi lại cùng nội dung (mất mạng sau khi máy chủ đã ghi ⇒ gửi lại trả kết quả
+   * cũ, không ghi trùng chi phí đến muộn); đổi khi sửa nội dung form hoặc sau khi ghi thành công (review bảo mật lát 5).
+   */
+  const entryId = useRef(newId());
   const t = types?.find((x) => x.code === type);
   const canAdd = types !== null && receipt.status !== 'CANCELLED';
 
@@ -653,7 +696,7 @@ function Costs({
       onSaved(
         await bff<Receipt>(`/api/admin/receipts/${receipt.id}/costs`, 'POST', {
           version: receipt.version,
-          entry_id: newId(),
+          entry_id: entryId.current,
           type_code: type,
           amount,
           method,
@@ -661,6 +704,7 @@ function Costs({
           ...(note ? { note } : {}),
         }),
       );
+      entryId.current = newId();
       form.reset();
       setType('');
       return 'Đã thêm chi phí nhập';
@@ -729,7 +773,13 @@ function Costs({
         </table>
       </div>
       {canAdd && (
-        <form className="grid mt12" onSubmit={add}>
+        <form
+          className="grid mt12"
+          onSubmit={add}
+          onChange={() => {
+            entryId.current = newId();
+          }}
+        >
           <label>
             Loại chi phí
             <select value={type} onChange={(e) => setType(e.target.value)}>
@@ -748,11 +798,13 @@ function Costs({
           <label>
             Cách phân bổ
             <select name="method" key={`m-${type}`} defaultValue={t?.default_method ?? 'NET_WEIGHT'}>
-              {(Object.keys(METHOD_VI) as AllocationMethod[]).map((m) => (
-                <option key={m} value={m}>
-                  {METHOD_VI[m]}
-                </option>
-              ))}
+              {(Object.keys(METHOD_VI) as AllocationMethod[])
+                .filter((m) => m !== 'MANUAL' || receipt.status === 'DRAFT')
+                .map((m) => (
+                  <option key={m} value={m}>
+                    {METHOD_VI[m]}
+                  </option>
+                ))}
             </select>
           </label>
           <label>

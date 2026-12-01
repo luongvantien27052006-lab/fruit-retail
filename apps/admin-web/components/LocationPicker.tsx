@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { bff } from '../lib/client/api';
 import type { Location, Store, Warehouse } from '../lib/client/types';
 
@@ -13,7 +13,9 @@ export function LocationPicker({ name, onChange }: { name: string; onChange?: (i
   const [locs, setLocs] = useState<Location[]>([]);
   const [loc, setLoc] = useState('');
   const cb = useRef(onChange);
-  cb.current = onChange;
+  useLayoutEffect(() => {
+    cb.current = onChange;
+  });
 
   useEffect(() => {
     let live = true;

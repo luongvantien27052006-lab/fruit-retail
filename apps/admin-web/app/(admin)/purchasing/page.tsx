@@ -20,9 +20,14 @@ export default function PurchasingPage() {
   const applied = useRef({ status: '' as DocumentStatus | '', from: '', to: '', q: '' });
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
+  /** đổi ⇒ dựng lại ô chọn vị trí (form.reset không xóa được trạng thái của ô có điều khiển) */
+  const [pickerRev, setPickerRev] = useState(0);
+  /** số thứ tự lượt tải — kết quả về muộn của lượt cũ bị bỏ (lọc rồi bấm "Xem thêm" nhanh) */
+  const seq = useRef(0);
   const a = useAction();
 
   const load = useCallback(async (after?: string) => {
+    const my = ++seq.current;
     const f = applied.current;
     const p = new URLSearchParams({ limit: '50' });
     if (f.status) p.set('status', f.status);
@@ -32,6 +37,7 @@ export default function PurchasingPage() {
     if (f.q) p.set('q', f.q);
     if (after) p.set('after', after);
     const r = await bff<{ items: ReceiptListItem[]; next_after: string | null }>(`/api/admin/receipts?${p}`);
+    if (my !== seq.current) return;
     setItems((cur) => (after ? [...cur, ...r.items] : r.items));
     setNext(r.next_after);
   }, []);
@@ -43,27 +49,31 @@ export default function PurchasingPage() {
   }, [load, a.load]);
 
   /** phiếu đổi (lưu dòng / hoàn thành / hủy) ⇒ cập nhật dòng danh sách tương ứng */
-  const changed = useCallback((r: Receipt | null, removedId?: string) => {
-    if (removedId) {
-      setItems((cur) => cur.filter((x) => x.id !== removedId));
-      setOpenId(null);
-      return;
-    }
-    if (!r) return;
-    setItems((cur) =>
-      cur.map((x) =>
-        x.id === r.id
-          ? {
-              ...x,
-              status: r.status,
-              line_count: r.lines.length,
-              completed_at: r.completed_at,
-              cancelled_at: r.cancelled_at,
-            }
-          : x,
-      ),
-    );
-  }, []);
+  const changed = useCallback(
+    (r: Receipt | null, removedId?: string) => {
+      if (removedId) {
+        setItems((cur) => cur.filter((x) => x.id !== removedId));
+        setOpenId(null);
+        a.setNotice('Đã xóa phiếu tạm');
+        return;
+      }
+      if (!r) return;
+      setItems((cur) =>
+        cur.map((x) =>
+          x.id === r.id
+            ? {
+                ...x,
+                status: r.status,
+                line_count: r.lines.length,
+                completed_at: r.completed_at,
+                cancelled_at: r.cancelled_at,
+              }
+            : x,
+        ),
+      );
+    },
+    [a.setNotice],
+  );
 
   function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -81,8 +91,12 @@ export default function PurchasingPage() {
     void a.run(async () => {
       const r = await bff<Receipt>('/api/admin/receipts', 'POST', body);
       form.reset();
+      setPickerRev((v) => v + 1);
       applied.current = { status: '', from: '', to: '', q: '' };
       setStatus('');
+      setFrom('');
+      setTo('');
+      setQ('');
       await load();
       setOpenId(r.id);
       return `Đã tạo phiếu ${r.code} — thêm dòng hàng bên dưới`;
@@ -109,7 +123,7 @@ export default function PurchasingPage() {
                 ))}
             </select>
           </label>
-          <LocationPicker name="location_id" />
+          <LocationPicker key={pickerRev} name="location_id" />
           <label>
             Số hóa đơn / phiếu giao của nhà cung cấp
             <input name="invoice_ref" maxLength={64} />

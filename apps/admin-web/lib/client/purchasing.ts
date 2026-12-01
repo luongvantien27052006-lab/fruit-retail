@@ -1,3 +1,4 @@
+import { ApiFailure } from './api';
 import type { AllocationMethod, BatchStatus, DocumentStatus, QcResult } from './types';
 
 /** Chữ hiển thị đầy đủ (không viết tắt — quy tắc của Tiến 2026-11-30) */
@@ -42,4 +43,32 @@ export function viDay(d: string | null | undefined): string {
 /** id do máy khách sinh (chống ghi trùng khi bấm hai lần / gửi lại) */
 export function newId(): string {
   return crypto.randomUUID();
+}
+
+/**
+ * 409 VERSION_CONFLICT (người khác vừa sửa — ví dụ kho và văn phòng cùng mở một phiếu) ⇒ tải lại dữ liệu mới nhất rồi báo
+ * để người dùng kiểm và làm lại (như màn mặt hàng CP04).
+ */
+export async function reloadOnConflict<T>(fn: () => Promise<T>, reload: () => Promise<void>): Promise<T> {
+  try {
+    return await fn();
+  } catch (x) {
+    if (x instanceof ApiFailure && x.error.code === 'VERSION_CONFLICT') {
+      await reload().catch(() => undefined);
+      throw new ApiFailure({
+        ...x.error,
+        message: `${x.error.message} — đã tải lại dữ liệu mới nhất, kiểm rồi làm lại`,
+      });
+    }
+    throw x;
+  }
+}
+
+/** số nguyên từ ô nhập: '' ⇒ undefined; sai ⇒ NaN. `money`: cho phép dấu chấm / cách phân tách hàng nghìn (52.000) */
+export function intField(v: FormDataEntryValue | null, money = false): number | undefined {
+  const s = String(v ?? '')
+    .trim()
+    .replace(money ? /[.\s]/g : /\s/g, '');
+  if (!s) return undefined;
+  return /^\d+$/.test(s) ? Number(s) : NaN;
 }

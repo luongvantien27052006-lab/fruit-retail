@@ -69,6 +69,10 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
       randomUUID(),
       `T${tag}`,
     ]);
+    await q(`INSERT INTO core.container_types (id, code, name, tare_g) VALUES ($1, $2, 'Sọt tre', 500)`, [
+      randomUUID(),
+      `S${tag}`,
+    ]);
     const cat = randomUUID();
     await q(`INSERT INTO core.categories (id, name) VALUES ($1, $2)`, [cat, `DM ${tag}`]);
     const prod = randomUUID();
@@ -188,6 +192,30 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
     );
     expect(b).toMatchObject({ inv: 731000, landed: 500000, g: 14620 });
 
+    // chi phí đến muộn: lần gửi đầu máy chủ đã ghi nhưng câu trả lời bị mất ⇒ bấm lại ⇒ vẫn chỉ MỘT khoản (cùng id khoản)
+    let dropped = false;
+    await page.route('**/bff/api/admin/receipts/*/costs', async (route) => {
+      if (dropped) return route.continue();
+      dropped = true;
+      await route.fetch(); // máy chủ xử lý xong
+      await route.abort('failed'); // trình duyệt không nhận được trả lời
+    });
+    const late = page.locator('form:has(button:has-text("Thêm chi phí đến muộn"))');
+    await late.locator('label:has-text("Loại chi phí") select').selectOption({ label: 'Bốc xếp' });
+    await late.locator('input[name=amount]').fill('100.000');
+    await late.locator('select[name=method]').selectOption('NET_WEIGHT');
+    await late.locator('button[type=submit]').click();
+    await page.locator('.error').first().waitFor();
+    await late.locator('button[type=submit]').click();
+    await page.locator('.notice:has-text("Đã thêm chi phí nhập")').waitFor();
+    await page.unroute('**/bff/api/admin/receipts/*/costs');
+    const [cnt] = await e.db.q(
+      `SELECT count(*)::int AS n FROM core.landed_cost_entries e JOIN core.goods_receipt_lines l ON l.receipt_id = e.receipt_id
+         JOIN core.inventory_batches b ON b.receipt_line_id = l.id WHERE b.code = $1 AND e.type_code = 'BOC_XEP'`,
+      [code],
+    );
+    expect(cnt).toEqual({ n: 1 });
+
     // tem lô: trang HTML trong iframe sandbox có mã lô
     await page.click('button:has-text("Tạo trang tem lô")');
     const frame = page.frameLocator('iframe.labels');
@@ -200,6 +228,18 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
   it('lô chờ giá: nhận không giá ⇒ màn Lô hàng lọc "Chờ giá" ⇒ Master nhập giá ⇒ lô hết chờ giá', async () => {
     await newReceipt();
     await addCrateLine();
+    // sửa dòng: đổi cả bì ⇒ tịnh mới; đổi loại thùng không sửa bì ⇒ bì chuẩn của loại mới (3 × 500 gam)
+    await page.click('button[aria-label="Sửa dòng 1"]');
+    const ed = page.locator('form:has(button:has-text("Lưu dòng"))');
+    await ed.locator('input[name=gross_g]').fill('15320');
+    await ed.locator('button:has-text("Lưu dòng")').click();
+    await page.locator('.notice:has-text("Đã sửa dòng 1")').waitFor();
+    await page.locator('td:has-text("14,72 kg")').first().waitFor();
+    await page.click('button[aria-label="Sửa dòng 1"]');
+    await ed.locator('select[name=container_type_id]').selectOption({ label: 'Sọt tre — bì 500 gam' });
+    await ed.locator('button:has-text("Lưu dòng")').click();
+    await page.locator('.notice:has-text("Đã sửa dòng 1")').waitFor();
+    await page.locator('td:has-text("13,82 kg")').first().waitFor();
     await page.click('button:has-text("Hoàn thành phiếu")');
     await page.locator('.notice:has-text("Đã hoàn thành phiếu")').waitFor();
     const code =
@@ -223,7 +263,7 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
     const [b] = await e.db.q(`SELECT status, invoice_amount::int AS inv FROM core.inventory_batches WHERE code = $1`, [
       code,
     ]);
-    expect(b).toEqual({ status: 'ACTIVE', inv: 584800 });
+    expect(b).toEqual({ status: 'ACTIVE', inv: 552800 }); // 13.820 gam × 40.000 đ/kg
     expect(cspViolations).toEqual([]);
   });
 });

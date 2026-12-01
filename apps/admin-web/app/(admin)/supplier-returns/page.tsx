@@ -4,7 +4,7 @@ import { Alert } from '../../../components/Alert';
 import { LocationPicker } from '../../../components/LocationPicker';
 import { bff } from '../../../lib/client/api';
 import { dt } from '../../../lib/client/format';
-import { DOC_STATUS_VI, grams, vnd } from '../../../lib/client/purchasing';
+import { DOC_STATUS_VI, grams, reloadOnConflict, vnd } from '../../../lib/client/purchasing';
 import type { Batch, DocumentStatus, Supplier, SupplierReturn } from '../../../lib/client/types';
 import { useAction } from '../../../lib/client/use-action';
 
@@ -27,13 +27,17 @@ export default function SupplierReturnsPage() {
   const applied = useRef<DocumentStatus | ''>('');
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [open, setOpen] = useState<SupplierReturn | null>(null);
+  const [pickerRev, setPickerRev] = useState(0);
+  const seq = useRef(0);
   const a = useAction();
 
   const load = useCallback(async (after?: string) => {
+    const my = ++seq.current;
     const p = new URLSearchParams({ limit: '50' });
     if (applied.current) p.set('status', applied.current);
     if (after) p.set('after', after);
     const r = await bff<{ items: SupplierReturn[]; next_after: string | null }>(`/api/admin/supplier-returns?${p}`);
+    if (my !== seq.current) return;
     setItems((cur) => (after ? [...cur, ...r.items] : r.items));
     setNext(r.next_after);
   }, []);
@@ -64,6 +68,7 @@ export default function SupplierReturnsPage() {
         ...(reason ? { reason } : {}),
       });
       form.reset();
+      setPickerRev((v) => v + 1);
       apply(x);
       return `Đã tạo phiếu trả ${x.code} — thêm lô cần trả bên dưới`;
     });
@@ -89,7 +94,7 @@ export default function SupplierReturnsPage() {
                 ))}
             </select>
           </label>
-          <LocationPicker name="location_id" />
+          <LocationPicker key={pickerRev} name="location_id" />
           <label className="grow">
             Lý do trả
             <input name="reason" maxLength={500} />
@@ -186,6 +191,7 @@ export default function SupplierReturnsPage() {
           onRemoved={(rid) => {
             setItems((cur) => cur.filter((y) => y.id !== rid));
             setOpen(null);
+            a.setNotice('Đã xóa phiếu trả tạm');
           }}
           onClose={() => setOpen(null)}
         />
@@ -211,11 +217,17 @@ function ReturnDetail({
   const [cancelOpen, setCancelOpen] = useState(false);
   const a = useAction();
   const draft = r.status === 'DRAFT';
+  /** thao tác ghi: người khác vừa sửa phiếu (409) ⇒ tải lại phiếu rồi báo */
+  const run = (fn: () => Promise<unknown>) =>
+    a.run(() =>
+      reloadOnConflict(fn, async () => onChanged(await bff<SupplierReturn>(`/api/admin/supplier-returns/${r.id}`))),
+    );
 
   async function search() {
     const q = bq.trim();
     if (!q) return;
-    const res = await bff<{ items: Batch[] }>(`/api/admin/batches?q=${encodeURIComponent(q)}&limit=20`);
+    setBatch(''); // tìm lại ⇒ bỏ lô đã chọn (không thêm nhầm lô ẩn)
+    const res = await bff<{ items: Batch[] }>(`/api/admin/batches?q=${encodeURIComponent(q)}&limit=50`);
     // chỉ lô của đúng nhà cung cấp trên phiếu
     setFound(res.items.filter((b) => b.supplier?.id === r.supplier.id));
   }
@@ -229,7 +241,7 @@ function ReturnDetail({
     const u = int(f.get('qty_units'));
     const refund = int(f.get('refund'));
     if ([g, u, refund].some((x) => Number.isNaN(x))) return a.setErr('Lượng trả / số tiền chỉ ghi số nguyên');
-    void a.run(async () => {
+    void run(async () => {
       onChanged(
         await bff<SupplierReturn>(`/api/admin/supplier-returns/${r.id}/lines`, 'POST', {
           version: r.version,
@@ -294,7 +306,7 @@ function ReturnDetail({
                       disabled={a.busy}
                       aria-label={`Xóa dòng lô ${l.batch.code}`}
                       onClick={() =>
-                        void a.run(async () => {
+                        void run(async () => {
                           onChanged(
                             await bff<SupplierReturn>(
                               `/api/admin/supplier-returns/${r.id}/lines/${l.id}?version=${r.version}`,
@@ -382,7 +394,7 @@ function ReturnDetail({
               type="button"
               disabled={a.busy || !r.lines.length}
               onClick={() =>
-                void a.run(async () => {
+                void run(async () => {
                   onChanged(
                     await bff<SupplierReturn>(`/api/admin/supplier-returns/${r.id}/complete`, 'POST', {
                       version: r.version,
@@ -400,7 +412,7 @@ function ReturnDetail({
               disabled={a.busy}
               onClick={() => {
                 if (!window.confirm(`Xóa phiếu trả tạm ${r.code}?`)) return;
-                void a.run(async () => {
+                void run(async () => {
                   await bff(`/api/admin/supplier-returns/${r.id}`, 'DELETE');
                   onRemoved(r.id);
                   return `Đã xóa phiếu trả tạm ${r.code}`;
@@ -417,7 +429,7 @@ function ReturnDetail({
         <>
           <div className="row mt12">
             <button type="button" className="secondary" onClick={() => setCancelOpen((v) => !v)}>
-              Hủy phiếu trả (chỉ Master)…
+              Hủy phiếu trả (chỉ Master Admin)…
             </button>
           </div>
           {cancelOpen && (
@@ -427,7 +439,7 @@ function ReturnDetail({
                 e.preventDefault();
                 const reason = String(new FormData(e.currentTarget).get('reason') ?? '').trim();
                 if (reason.length < 3) return a.setErr('Ghi lý do hủy (tối thiểu 3 ký tự)');
-                void a.run(async () => {
+                void run(async () => {
                   onChanged(
                     await bff<SupplierReturn>(`/api/admin/supplier-returns/${r.id}/cancel`, 'POST', {
                       version: r.version,

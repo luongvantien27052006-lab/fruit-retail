@@ -4,7 +4,7 @@ import { Alert } from '../../../components/Alert';
 import { BatchLabelPrint } from '../../../components/BatchLabelPrint';
 import { bff } from '../../../lib/client/api';
 import { dt } from '../../../lib/client/format';
-import { BATCH_STATUS_VI, grams, viDay, vnd } from '../../../lib/client/purchasing';
+import { BATCH_STATUS_VI, grams, reloadOnConflict, viDay, vnd } from '../../../lib/client/purchasing';
 import type { Batch, BatchStatus } from '../../../lib/client/types';
 import { useAction } from '../../../lib/client/use-action';
 
@@ -20,14 +20,17 @@ export default function BatchesPage() {
   const applied = useRef({ status: 'PENDING_COST' as BatchStatus | '', q: '' });
   const [pricing, setPricing] = useState<Batch | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
+  const seq = useRef(0);
   const a = useAction();
 
   const load = useCallback(async (after?: string) => {
+    const my = ++seq.current;
     const p = new URLSearchParams({ limit: '100' });
     if (applied.current.status) p.set('status', applied.current.status);
     if (applied.current.q) p.set('q', applied.current.q);
     if (after) p.set('after', after);
     const r = await bff<{ items: Batch[]; next_after: string | null }>(`/api/admin/batches?${p}`);
+    if (my !== seq.current) return;
     setItems((cur) => (after ? [...cur, ...r.items] : r.items));
     setNext(r.next_after);
   }, []);
@@ -49,11 +52,19 @@ export default function BatchesPage() {
     if (correcting && !reason) return a.setErr('Sửa giá nhập đã có cần ghi lý do');
     const b = pricing;
     void a.run(async () => {
-      const x = await bff<Batch>(`/api/admin/batches/${b.id}/cost`, 'POST', {
-        version: b.version,
-        ...(mode === 'kg' ? { price_per_kg: Number(raw) } : { invoice_amount: Number(raw) }),
-        ...(reason ? { reason } : {}),
-      });
+      // lô vừa đổi (409) ⇒ tải lại danh sách, đóng ô nhập giá để mở lại với phiên bản mới
+      const x = await reloadOnConflict(
+        () =>
+          bff<Batch>(`/api/admin/batches/${b.id}/cost`, 'POST', {
+            version: b.version,
+            ...(mode === 'kg' ? { price_per_kg: Number(raw) } : { invoice_amount: Number(raw) }),
+            ...(reason ? { reason } : {}),
+          }),
+        async () => {
+          setPricing(null);
+          await load();
+        },
+      );
       setItems((cur) =>
         applied.current.status && x.status !== applied.current.status
           ? cur.filter((y) => y.id !== x.id)
@@ -146,7 +157,12 @@ export default function BatchesPage() {
                   {seePrice && <td>{vnd(b.landed_extra_amount)}</td>}
                   <td>
                     {seePrice && (b.status === 'PENDING_COST' || b.status === 'ACTIVE' || b.status === 'DEPLETED') && (
-                      <button type="button" className="secondary" onClick={() => setPricing(b)}>
+                      <button
+                        type="button"
+                        className="secondary"
+                        aria-label={`${b.invoice_amount == null ? 'Nhập giá' : 'Sửa giá'} lô ${b.code}`}
+                        onClick={() => setPricing(b)}
+                      >
                         {b.invoice_amount == null ? 'Nhập giá' : 'Sửa giá'}
                       </button>
                     )}
@@ -180,9 +196,9 @@ export default function BatchesPage() {
             Lượng nhập {grams(pricing.qty_in_g)}. Giá vốn của lô = tiền hàng + chi phí nhập đã phân bổ (
             {vnd(pricing.landed_extra_amount)}).
             {pricing.invoice_amount != null &&
-              ' Lô đã bán / xuất thì chỉ Master sửa được và phải xác thực lại; báo cáo đã phát hành không tự đổi.'}
+              ' Lô đã bán / xuất thì chỉ Master Admin sửa được và phải xác thực lại; báo cáo đã phát hành không tự đổi.'}
           </p>
-          <form className="grid" onSubmit={savePrice}>
+          <form key={pricing.id} className="grid" onSubmit={savePrice}>
             <label>
               Ghi theo
               <select name="mode" defaultValue={pricing.qty_in_g > 0 ? 'kg' : 'amount'}>

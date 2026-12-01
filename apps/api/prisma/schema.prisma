@@ -285,18 +285,22 @@ model Register {
 
 /// Vị trí trong kho / cửa hàng (§4.6); thuộc đúng MỘT nơi (CHECK); `sort` = thứ tự lộ trình nhặt hàng (§21.3.19)
 model Location {
-  id          String               @id @db.Uuid
-  storeId     String?              @map("store_id") @db.Uuid
-  warehouseId String?              @map("warehouse_id") @db.Uuid
-  type        LocationType
-  code        String
-  name        String
-  sort        Int                  @default(0)
-  createdAt   DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
-  archivedAt  DateTime?            @map("archived_at") @db.Timestamptz(6)
-  store       Store?               @relation(fields: [storeId], references: [id], onDelete: Restrict)
-  warehouse   Warehouse?           @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  skuDefaults SkuDefaultLocation[]
+  id              String               @id @db.Uuid
+  storeId         String?              @map("store_id") @db.Uuid
+  warehouseId     String?              @map("warehouse_id") @db.Uuid
+  type            LocationType
+  code            String
+  name            String
+  sort            Int                  @default(0)
+  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  archivedAt      DateTime?            @map("archived_at") @db.Timestamptz(6)
+  store           Store?               @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  warehouse       Warehouse?           @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  skuDefaults     SkuDefaultLocation[]
+  receipts        GoodsReceipt[]
+  supplierReturns SupplierReturn[]
+  movements       StockMovement[]
+  balances        StockBalance[]
 
   @@unique([storeId, code])
   @@unique([warehouseId, code])
@@ -394,6 +398,11 @@ model Sku {
   priceChanges            PriceChangeLog[]
   defaultLocations        SkuDefaultLocation[]
   suppliers               SupplierSku[]
+  receiptLines            GoodsReceiptLine[]
+  batches                 InventoryBatch[]
+  returnLines             SupplierReturnLine[]
+  movements               StockMovement[]
+  balances                StockBalance[]
 
   @@index([productId])
   @@map("skus")
@@ -403,24 +412,25 @@ model Sku {
 /// Đơn vị bán/mua dùng chung tồn (§21.3.1). Đúng một cách quy đổi: factor_g (tồn gram) | factor_units (tồn đếm) |
 /// is_variable (thùng/sọt danh nghĩa — cân thực khi nhận, chỉ để mua). Khớp kiểu bán của SKU kiểm bằng trigger.
 model SkuUnit {
-  id           String           @id @db.Uuid
-  skuId        String           @map("sku_id") @db.Uuid
-  unitCode     String           @map("unit_code")
+  id           String             @id @db.Uuid
+  skuId        String             @map("sku_id") @db.Uuid
+  unitCode     String             @map("unit_code")
   /// nhãn hiển thị, vd. "Hộp 500 g", "Thùng ~5 kg"
   name         String
-  factorG      Int?             @map("factor_g")
-  factorUnits  Int?             @map("factor_units")
-  isVariable   Boolean          @default(false) @map("is_variable")
-  forSale      Boolean          @default(false) @map("for_sale")
-  forPurchase  Boolean          @default(false) @map("for_purchase")
+  factorG      Int?               @map("factor_g")
+  factorUnits  Int?               @map("factor_units")
+  isVariable   Boolean            @default(false) @map("is_variable")
+  forSale      Boolean            @default(false) @map("for_sale")
+  forPurchase  Boolean            @default(false) @map("for_purchase")
   barcode      String?
-  pricePerUnit BigInt?          @map("price_per_unit")
-  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  archivedAt   DateTime?        @map("archived_at") @db.Timestamptz(6)
-  sku          Sku              @relation(fields: [skuId], references: [id])
-  unit         Unit             @relation(fields: [unitCode], references: [code])
+  pricePerUnit BigInt?            @map("price_per_unit")
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  archivedAt   DateTime?          @map("archived_at") @db.Timestamptz(6)
+  sku          Sku                @relation(fields: [skuId], references: [id])
+  unit         Unit               @relation(fields: [unitCode], references: [code])
   priceChanges PriceChangeLog[]
+  receiptLines GoodsReceiptLine[]
 
   /// đích FK composite (sku_unit_id, sku_id) của các dòng bán/mua (ERD §6.1)
   @@unique([id, skuId])
@@ -554,12 +564,13 @@ model ReasonCode {
 
 /// Loại thùng/sọt với bì chuẩn (§19.7) — dùng khi nhận hàng (CP05)
 model ContainerType {
-  id         String    @id @db.Uuid
-  code       String    @unique
-  name       String
-  tareG      Int       @map("tare_g")
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  archivedAt DateTime? @map("archived_at") @db.Timestamptz(6)
+  id           String             @id @db.Uuid
+  code         String             @unique
+  name         String
+  tareG        Int                @map("tare_g")
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  archivedAt   DateTime?          @map("archived_at") @db.Timestamptz(6)
+  receiptLines GoodsReceiptLine[]
 
   @@map("container_types")
   @@schema("core")
@@ -588,22 +599,25 @@ model BrandSettings {
 
 /// Danh bạ NCC cơ bản (§4.5, NC-27). SĐT và số tài khoản mã hóa (ADR-015); công nợ/nhận hàng ở CP05
 model Supplier {
-  id               String        @id @db.Uuid
-  code             String        @unique
+  id               String           @id @db.Uuid
+  code             String           @unique
   name             String
   type             SupplierType
-  contactName      String?       @map("contact_name")
-  phoneEnc         Bytes?        @map("phone_enc")
-  phoneHash        Bytes?        @map("phone_hash")
-  bankName         String?       @map("bank_name")
+  contactName      String?          @map("contact_name")
+  phoneEnc         Bytes?           @map("phone_enc")
+  phoneHash        Bytes?           @map("phone_hash")
+  bankName         String?          @map("bank_name")
   /// số tài khoản + chủ tài khoản, mã hóa AES-256-GCM (ADR-015 `suppliers.bank_enc`)
-  bankEnc          Bytes?        @map("bank_enc")
-  paymentTermsDays Int?          @map("payment_terms_days")
+  bankEnc          Bytes?           @map("bank_enc")
+  paymentTermsDays Int?             @map("payment_terms_days")
   note             String?
-  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  archivedAt       DateTime?     @map("archived_at") @db.Timestamptz(6)
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  archivedAt       DateTime?        @map("archived_at") @db.Timestamptz(6)
   skus             SupplierSku[]
+  receipts         GoodsReceipt[]
+  batches          InventoryBatch[]
+  returns          SupplierReturn[]
 
   @@index([phoneHash])
   @@map("suppliers")
@@ -625,52 +639,423 @@ model SupplierSku {
   @@schema("core")
 }
 
+// ───────────────────────────── Mua hàng, lô, lõi sổ kho (M05 + lõi M06, CP05 — NC-31) ─────────────────────────────
+
+/// Vòng đời chứng từ kho / mua (§21.3.2, state-machines/document.json)
+enum DocumentStatus {
+  DRAFT
+  PENDING_APPROVAL
+  COMPLETED
+  CANCELLED
+
+  @@schema("core")
+}
+
+/// Trạng thái lô (§5.5)
+enum BatchStatus {
+  ACTIVE
+  PENDING_COST // chờ giá nhập
+  DEPLETED
+  WRITTEN_OFF
+
+  @@schema("core")
+}
+
+/// Loại phát sinh kho (§5.2) — dấu kiểm bằng CHECK; CP05 dùng PURCHASE_IN / PURCHASE_RETURN / COST_ADJUST
+enum MovementType {
+  PURCHASE_IN
+  PURCHASE_RETURN
+  TRANSFER_OUT
+  TRANSFER_IN
+  TRANSFER_VARIANCE
+  SALE_POS
+  SALE_APP
+  SALE_WHOLESALE
+  RETURN_IN
+  BUNDLE_CONSUME
+  PROCESS_CONSUME
+  PROCESS_OUTPUT
+  SAMPLING
+  SPOILAGE
+  STOCKTAKE_ADJ
+  INTERNAL_USE
+  OPENING_BALANCE
+  COST_ADJUST // điều chỉnh giá vốn (khối lượng 0) — lô chờ giá được nhập giá / chi phí đến muộn
+
+  @@schema("core")
+}
+
+/// Cách phân bổ chi phí nhập (§21.3.5)
+enum AllocationMethod {
+  NET_WEIGHT // theo khối lượng tịnh (mặc định cho hoa quả)
+  VALUE // theo giá trị nhập
+  CONTAINERS // theo số thùng
+  EQUAL // chia đều theo dòng
+  MANUAL // chỉ định tay
+
+  @@schema("core")
+}
+
+/// Ai trả chi phí nhập (§21.3.5)
+enum CostPayer {
+  SUPPLIER // cộng vào nợ nhà cung cấp
+  OTHER // trả bên khác (xe thuê, bốc xếp)
+
+  @@schema("core")
+}
+
+/// Kết quả kiểm chất lượng dòng nhận (§5.3)
+enum QcResult {
+  PASS
+  PARTIAL
+  FAIL
+
+  @@schema("core")
+}
+
+/// Loại chi phí nhập (§21.3.5) — seed; Master thêm / lưu trữ
+model LandedCostType {
+  code               String            @id
+  name               String
+  defaultMethod      AllocationMethod  @default(NET_WEIGHT) @map("default_method")
+  defaultPayer       CostPayer         @default(OTHER) @map("default_payer")
+  /// nhà cung cấp hoàn lại phần chi phí tương ứng khi trả hàng
+  refundableOnReturn Boolean           @default(false) @map("refundable_on_return")
+  sort               Int               @default(0)
+  archivedAt         DateTime?         @map("archived_at") @db.Timestamptz(6)
+  entries            LandedCostEntry[]
+
+  @@map("landed_cost_types")
+  @@schema("core")
+}
+
+/// Phiếu nhận hàng nhà cung cấp (§5.3) — DRAFT sửa được; COMPLETED tạo lô + ghi sổ; CANCELLED = bút toán đảo
+model GoodsReceipt {
+  id           String             @id @db.Uuid
+  /// PN{yyMMdd}-{số} (code_sequences)
+  code         String             @unique
+  supplierId   String             @map("supplier_id") @db.Uuid
+  /// vị trí nhận (kho tổng hoặc cửa hàng; không phải IN_TRANSIT)
+  locationId   String             @map("location_id") @db.Uuid
+  receivedAt   DateTime           @default(now()) @map("received_at") @db.Timestamptz(6)
+  /// số hóa đơn / phiếu giao của nhà cung cấp
+  invoiceRef   String?            @map("invoice_ref")
+  note         String?
+  status       DocumentStatus     @default(DRAFT)
+  version      Int                @default(0)
+  createdBy    String             @map("created_by") @db.Uuid
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt  DateTime?          @map("completed_at") @db.Timestamptz(6)
+  completedBy  String?            @map("completed_by") @db.Uuid
+  cancelledAt  DateTime?          @map("cancelled_at") @db.Timestamptz(6)
+  cancelledBy  String?            @map("cancelled_by") @db.Uuid
+  cancelReason String?            @map("cancel_reason")
+  supplier     Supplier           @relation(fields: [supplierId], references: [id])
+  location     Location           @relation(fields: [locationId], references: [id])
+  creator      User               @relation("ReceiptCreator", fields: [createdBy], references: [id])
+  lines        GoodsReceiptLine[]
+  costs        LandedCostEntry[]
+  returns      SupplierReturn[]
+
+  @@index([status, receivedAt])
+  @@index([supplierId, receivedAt])
+  @@map("goods_receipts")
+  @@schema("core")
+}
+
+/// Dòng nhận (§5.3): tịnh = cả bì − số thùng × bì / thùng (CHECK). Đạt ⇒ một lô (batch_id khi hoàn thành).
+model GoodsReceiptLine {
+  id                  String          @id @db.Uuid
+  receiptId           String          @map("receipt_id") @db.Uuid
+  lineNo              Int             @map("line_no")
+  skuId               String          @map("sku_id") @db.Uuid
+  /// đơn vị mua (thùng, sọt…) — chỉ để ghi nhận; tồn luôn theo cân / đếm thực (CP04 NC: nhận hàng luôn cân)
+  skuUnitId           String?         @map("sku_unit_id") @db.Uuid
+  containerTypeId     String?         @map("container_type_id") @db.Uuid
+  containers          Int             @default(0)
+  containerTareG      Int             @default(0) @map("container_tare_g")
+  grossG              Int             @default(0) @map("gross_g")
+  netG                Int             @default(0) @map("net_g")
+  /// số quả / cái đếm được (hàng đếm, quả theo cân)
+  units               Int?
+  avgPieceG           Int?            @map("avg_piece_g")
+  /// độ ngọt (Brix × 10, 1–3 mẫu)
+  brixX10             Int[]           @map("brix_x10") @db.SmallInt
+  ripenessStage       Int?            @map("ripeness_stage") @db.SmallInt
+  qcResult            QcResult        @default(PASS) @map("qc_result")
+  rejectedG           Int             @default(0) @map("rejected_g")
+  rejectedUnits       Int             @default(0) @map("rejected_units")
+  rejectReason        String?         @map("reject_reason")
+  /// giá nhập theo chứng từ nhà cung cấp (NULL ⇒ lô chờ giá); đồng / kg hoặc đồng / đơn vị
+  invoicePricePerKg   BigInt?         @map("invoice_price_per_kg")
+  invoicePricePerUnit BigInt?         @map("invoice_price_per_unit")
+  /// hạn dùng sửa tay (mặc định = ngày nhận + hạn dùng của mặt hàng)
+  expiryDate          DateTime?       @map("expiry_date") @db.Date
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  receipt             GoodsReceipt    @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  sku                 Sku             @relation(fields: [skuId], references: [id])
+  skuUnit             SkuUnit?        @relation(fields: [skuUnitId], references: [id])
+  containerType       ContainerType?  @relation(fields: [containerTypeId], references: [id])
+  batch               InventoryBatch?
+
+  @@unique([receiptId, lineNo])
+  @@index([skuId])
+  @@map("goods_receipt_lines")
+  @@schema("core")
+}
+
+/// Lô hàng (§5.5, §21.3.7). Giá vốn lưu theo TỔNG TIỀN (không làm tròn theo kg): landed = invoice + Σ phân bổ.
+model InventoryBatch {
+  id                String                 @id @db.Uuid
+  /// B{yyMMdd}-{số}
+  code              String                 @unique
+  skuId             String                 @map("sku_id") @db.Uuid
+  supplierId        String?                @map("supplier_id") @db.Uuid
+  receiptLineId     String?                @unique @map("receipt_line_id") @db.Uuid
+  receivedAt        DateTime               @map("received_at") @db.Timestamptz(6)
+  expiryDate        DateTime?              @map("expiry_date") @db.Date
+  alertDate         DateTime?              @map("alert_date") @db.Date
+  stopSellAppDate   DateTime?              @map("stop_sell_app_date") @db.Date
+  ripenessStage     Int?                   @map("ripeness_stage") @db.SmallInt
+  brixAvgX10        Int?                   @map("brix_avg_x10") @db.SmallInt
+  avgPieceG         Int?                   @map("avg_piece_g")
+  /// lượng nhập ban đầu (gam / số đơn vị) — mẫu số phân bổ giá vốn
+  qtyInG            BigInt                 @default(0) @map("qty_in_g")
+  qtyInUnits        Int                    @default(0) @map("qty_in_units")
+  /// tiền hàng theo chứng từ (NULL ⇒ chờ giá)
+  invoiceAmount     BigInt?                @map("invoice_amount")
+  /// tổng chi phí nhập đã phân bổ vào lô
+  landedExtraAmount BigInt                 @default(0) @map("landed_extra_amount")
+  status            BatchStatus            @default(ACTIVE)
+  version           Int                    @default(0)
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  sku               Sku                    @relation(fields: [skuId], references: [id])
+  supplier          Supplier?              @relation(fields: [supplierId], references: [id])
+  receiptLine       GoodsReceiptLine?      @relation(fields: [receiptLineId], references: [id])
+  allocations       LandedCostAllocation[]
+  movements         StockMovement[]
+  balances          StockBalance[]
+  returnLines       SupplierReturnLine[]
+
+  @@index([skuId, expiryDate])
+  @@index([status])
+  @@map("inventory_batches")
+  @@schema("core")
+}
+
+/// Chi phí nhập theo phiếu (§5.4, §21.3.5) — phân bổ vào các lô của phiếu; chi phí đến muộn vẫn thêm được sau hoàn thành
+model LandedCostEntry {
+  id          String                 @id @db.Uuid
+  receiptId   String                 @map("receipt_id") @db.Uuid
+  typeCode    String                 @map("type_code")
+  amount      BigInt
+  method      AllocationMethod
+  payer       CostPayer
+  note        String?
+  /// thời điểm đã phân bổ vào lô (phiếu hoàn thành hoặc thêm muộn)
+  allocatedAt DateTime?              @map("allocated_at") @db.Timestamptz(6)
+  createdBy   String                 @map("created_by") @db.Uuid
+  createdAt   DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  receipt     GoodsReceipt           @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  type        LandedCostType         @relation(fields: [typeCode], references: [code])
+  allocations LandedCostAllocation[]
+
+  @@index([receiptId])
+  @@map("landed_cost_entries")
+  @@schema("core")
+}
+
+/// Phần chi phí của một khoản phân bổ vào một lô (tổng các phần = đúng số tiền khoản — CHECK ở service + trigger hoãn)
+model LandedCostAllocation {
+  entryId String          @map("entry_id") @db.Uuid
+  batchId String          @map("batch_id") @db.Uuid
+  amount  BigInt
+  entry   LandedCostEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  batch   InventoryBatch  @relation(fields: [batchId], references: [id])
+
+  @@id([entryId, batchId])
+  @@index([batchId])
+  @@map("landed_cost_allocations")
+  @@schema("core")
+}
+
+/// Phiếu trả nhà cung cấp (§5.3, §21.3.5) — vòng đời như phiếu nhận
+model SupplierReturn {
+  id           String               @id @db.Uuid
+  /// PT{yyMMdd}-{số}
+  code         String               @unique
+  supplierId   String               @map("supplier_id") @db.Uuid
+  receiptId    String?              @map("receipt_id") @db.Uuid
+  locationId   String               @map("location_id") @db.Uuid
+  reason       String?
+  status       DocumentStatus       @default(DRAFT)
+  version      Int                  @default(0)
+  createdBy    String               @map("created_by") @db.Uuid
+  createdAt    DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt  DateTime?            @map("completed_at") @db.Timestamptz(6)
+  completedBy  String?              @map("completed_by") @db.Uuid
+  cancelledAt  DateTime?            @map("cancelled_at") @db.Timestamptz(6)
+  cancelledBy  String?              @map("cancelled_by") @db.Uuid
+  cancelReason String?              @map("cancel_reason")
+  supplier     Supplier             @relation(fields: [supplierId], references: [id])
+  receipt      GoodsReceipt?        @relation(fields: [receiptId], references: [id])
+  location     Location             @relation(fields: [locationId], references: [id])
+  creator      User                 @relation("SupplierReturnCreator", fields: [createdBy], references: [id])
+  lines        SupplierReturnLine[]
+
+  @@index([status, createdAt])
+  @@map("supplier_returns")
+  @@schema("core")
+}
+
+/// Dòng trả (thay `lines jsonb` — ERD §6.1): lượng trả + chi phí nhập hoàn lại (gợi ý theo tỷ lệ, sửa được)
+model SupplierReturnLine {
+  id                 String         @id @db.Uuid
+  returnId           String         @map("return_id") @db.Uuid
+  batchId            String         @map("batch_id") @db.Uuid
+  skuId              String         @map("sku_id") @db.Uuid
+  qtyG               Int            @default(0) @map("qty_g")
+  qtyUnits           Int            @default(0) @map("qty_units")
+  /// chi phí nhập nhà cung cấp hoàn lại cho phần trả
+  refundLandedAmount BigInt         @default(0) @map("refund_landed_amount")
+  createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  supplierReturn     SupplierReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  batch              InventoryBatch @relation(fields: [batchId], references: [id])
+  sku                Sku            @relation(fields: [skuId], references: [id])
+
+  @@unique([returnId, batchId])
+  @@map("supplier_return_lines")
+  @@schema("core")
+}
+
+/// Sổ kho CHỈ THÊM (ADR-005): sai ⇒ bút toán đảo. qty có dấu theo loại (CHECK). Cập nhật stock_balances cùng transaction (trigger).
+model StockMovement {
+  id           String         @id @db.Uuid
+  businessDate DateTime       @map("business_date") @db.Date
+  locationId   String         @map("location_id") @db.Uuid
+  batchId      String         @map("batch_id") @db.Uuid
+  skuId        String         @map("sku_id") @db.Uuid
+  movementType MovementType   @map("movement_type")
+  qtyG         BigInt         @default(0) @map("qty_g")
+  qtyUnits     Int            @default(0) @map("qty_units")
+  /// giá vốn của phát sinh (đồng, có dấu); NULL ⇒ lô chờ giá
+  costAmount   BigInt?        @map("cost_amount")
+  sourceType   String         @map("source_type")
+  sourceId     String         @map("source_id") @db.Uuid
+  sourceLineId String?        @map("source_line_id") @db.Uuid
+  reversalOfId String?        @unique @map("reversal_of_id") @db.Uuid
+  reasonCode   String?        @map("reason_code")
+  createdBy    String         @map("created_by") @db.Uuid
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  location     Location       @relation(fields: [locationId], references: [id])
+  batch        InventoryBatch @relation(fields: [batchId], references: [id])
+  sku          Sku            @relation(fields: [skuId], references: [id])
+  reversalOf   StockMovement? @relation("MovementReversal", fields: [reversalOfId], references: [id])
+  reversedBy   StockMovement? @relation("MovementReversal")
+
+  @@index([batchId, locationId, createdAt])
+  @@index([businessDate, locationId])
+  @@index([sourceType, sourceId])
+  @@map("stock_movements")
+  @@schema("core")
+}
+
+/// Số dư theo (vị trí, lô) — projection của sổ kho, cập nhật cùng transaction (trigger), kho tổng không âm
+model StockBalance {
+  locationId  String         @map("location_id") @db.Uuid
+  batchId     String         @map("batch_id") @db.Uuid
+  skuId       String         @map("sku_id") @db.Uuid
+  onHandG     BigInt         @default(0) @map("on_hand_g")
+  onHandUnits Int            @default(0) @map("on_hand_units")
+  version     Int            @default(0)
+  updatedAt   DateTime       @default(now()) @map("updated_at") @db.Timestamptz(6)
+  location    Location       @relation(fields: [locationId], references: [id])
+  batch       InventoryBatch @relation(fields: [batchId], references: [id])
+  sku         Sku            @relation(fields: [skuId], references: [id])
+
+  @@id([locationId, batchId])
+  @@index([skuId, locationId])
+  @@map("stock_balances")
+  @@schema("core")
+}
+
+/// Bộ đếm mã chứng từ theo ngày (NC-35, đưa lên từ CP07): khóa CUỐI CÙNG trong transaction (ERD §6.2)
+model CodeSequence {
+  scope String
+  day   DateTime @db.Date
+  next  Int      @default(1)
+
+  @@id([scope, day])
+  @@map("code_sequences")
+  @@schema("core")
+}
+
+/// Liên kết file ảnh với chứng từ (ERD §6.1 — thay mảng uuid): ảnh chứng từ, ảnh thùng hàng, ảnh QC
+model FileLink {
+  ownerType String   @map("owner_type")
+  ownerId   String   @map("owner_id") @db.Uuid
+  fileId    String   @map("file_id") @db.Uuid
+  role      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  file      File     @relation(fields: [fileId], references: [id])
+
+  @@id([ownerType, ownerId, fileId])
+  @@index([fileId])
+  @@map("file_links")
+  @@schema("core")
+}
+
 // ───────────────────────────── Người dùng & quyền (M02) ─────────────────────────────
 
 model User {
-  id                 String                    @id @db.Uuid
-  type               UserType
+  id                     String                    @id @db.Uuid
+  type                   UserType
   /// Đăng nhập Master/Viewer; luôn chữ thường (CHECK)
-  email              String?                   @unique
+  email                  String?                   @unique
   /// SĐT mã hóa AES-256-GCM (ADR-015); tra cứu bằng phone_hash (HMAC, E.164)
-  phoneEnc           Bytes?                    @map("phone_enc")
-  phoneHash          Bytes?                    @unique @map("phone_hash")
-  passwordHash       String?                   @map("password_hash")
+  phoneEnc               Bytes?                    @map("phone_enc")
+  phoneHash              Bytes?                    @unique @map("phone_hash")
+  passwordHash           String?                   @map("password_hash")
   /// mật khẩu tạm (Master tạo / CLI) — phải đổi trước khi đăng ký 2FA; chưa đổi quá 72 giờ ⇒ không đăng nhập (NC-22)
-  mustChangePassword Boolean                   @default(false) @map("must_change_password")
-  pinHash            String?                   @map("pin_hash")
-  totpSecretEnc      Bytes?                    @map("totp_secret_enc")
-  totpEnabledAt      DateTime?                 @map("totp_enabled_at") @db.Timestamptz(6)
+  mustChangePassword     Boolean                   @default(false) @map("must_change_password")
+  pinHash                String?                   @map("pin_hash")
+  totpSecretEnc          Bytes?                    @map("totp_secret_enc")
+  totpEnabledAt          DateTime?                 @map("totp_enabled_at") @db.Timestamptz(6)
   /// bước thời gian TOTP (30 s) đã dùng gần nhất — mã cùng bước hoặc cũ hơn bị từ chối (chống dùng lại, ADR-021)
-  totpLastStep       BigInt?                   @map("totp_last_step")
-  status             UserStatus                @default(ACTIVE)
-  failedLoginCount   Int                       @default(0) @map("failed_login_count")
-  lockedUntil        DateTime?                 @map("locked_until") @db.Timestamptz(6)
-  lockCount          Int                       @default(0) @map("lock_count")
-  lastLoginAt        DateTime?                 @map("last_login_at") @db.Timestamptz(6)
-  createdAt          DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  version            Int                       @default(0)
-  staff              Staff?
-  recoveryCodes      RecoveryCode[]
-  roleAssignments    UserRoleAssignment[]
-  permissionGrants   UserPermissionGrant[]
-  sessions           Session[]
-  lockouts           AuthLockout[]
+  totpLastStep           BigInt?                   @map("totp_last_step")
+  status                 UserStatus                @default(ACTIVE)
+  failedLoginCount       Int                       @default(0) @map("failed_login_count")
+  lockedUntil            DateTime?                 @map("locked_until") @db.Timestamptz(6)
+  lockCount              Int                       @default(0) @map("lock_count")
+  lastLoginAt            DateTime?                 @map("last_login_at") @db.Timestamptz(6)
+  createdAt              DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version                Int                       @default(0)
+  staff                  Staff?
+  recoveryCodes          RecoveryCode[]
+  roleAssignments        UserRoleAssignment[]
+  permissionGrants       UserPermissionGrant[]
+  sessions               Session[]
+  lockouts               AuthLockout[]
   /// ADR-030 (review cổng lần 2): ngân sách lần sai theo TÀI KHOẢN trong cửa sổ 24 giờ, cộng mọi nguồn
-  failWindowCount    Int                       @default(0) @map("fail_window_count")
-  failWindowStart    DateTime?                 @map("fail_window_start") @db.Timestamptz(6)
+  failWindowCount        Int                       @default(0) @map("fail_window_count")
+  failWindowStart        DateTime?                 @map("fail_window_start") @db.Timestamptz(6)
   /// mốc an ninh (reset 2FA, đổi mật khẩu, đặt lại PIN, khóa/tắt, refresh bị dùng lại): chỉ phiên tạo SAU mốc này làm trình
   /// duyệt / máy thành "quen" (review cổng lần 4 T-7)
-  trustEpoch         DateTime?                 @map("trust_epoch") @db.Timestamptz(6)
-  viewerAssignments  ViewerProfileAssignment[]
-  authChallenges     AuthChallenge[]
-  enrollmentCodes    PosEnrollmentCode[]
-  filesCreated       File[]
-  priceChanges       PriceChangeLog[]
-  storePriceUpdates  StorePrice[]
-  importJobs         ImportJob[]
-  brandUpdates       BrandSettings[]
+  trustEpoch             DateTime?                 @map("trust_epoch") @db.Timestamptz(6)
+  viewerAssignments      ViewerProfileAssignment[]
+  authChallenges         AuthChallenge[]
+  enrollmentCodes        PosEnrollmentCode[]
+  filesCreated           File[]
+  priceChanges           PriceChangeLog[]
+  storePriceUpdates      StorePrice[]
+  importJobs             ImportJob[]
+  brandUpdates           BrandSettings[]
+  receiptsCreated        GoodsReceipt[]            @relation("ReceiptCreator")
+  supplierReturnsCreated SupplierReturn[]          @relation("SupplierReturnCreator")
 
   @@map("users")
   @@schema("core")
@@ -1038,6 +1423,7 @@ model File {
   importJobs      ImportJob[]
   brandLogosMono  BrandSettings[] @relation("BrandLogoMono")
   brandLogosColor BrandSettings[] @relation("BrandLogoColor")
+  links           FileLink[]
 
   @@index([sha256])
   @@index([createdBy])

@@ -365,7 +365,12 @@ export class SupplierReturnsService {
       where: { id: l.batch_id },
       select: INCLUDE.lines.include.batch.select,
     });
-    if (!b) throw invalid('Không tìm thấy lô', { field: 'batch_id' });
+    // chỉ trả lô đang có ở vị trí trả — kiểm TRƯỚC mọi kiểm khác: lô nơi khác coi như không thấy, không dò được lượng nhập /
+    // nhà cung cấp / phiếu nhận của lô (review lát 4)
+    const here = b
+      ? await this.tx.stockBalance.findUnique({ where: { locationId_batchId: { locationId, batchId: b.id } } })
+      : null;
+    if (!b || !here) throw invalid('Không tìm thấy lô ở vị trí trả', { field: 'batch_id' });
     const full = await this.tx.inventoryBatch.findUniqueOrThrow({
       where: { id: l.batch_id },
       select: { supplierId: true },
@@ -374,11 +379,6 @@ export class SupplierReturnsService {
       throw invalid('Lô không phải của nhà cung cấp trên phiếu trả', { field: 'batch_id' });
     if (receiptId && b.receiptLine?.receiptId !== receiptId)
       throw invalid('Lô không thuộc phiếu nhận đã chọn', { field: 'batch_id' });
-    // chỉ trả lô đang có ở vị trí trả — lô nơi khác coi như không thấy (không dò được lượng nhập — review lát 4)
-    const here = await this.tx.stockBalance.findUnique({
-      where: { locationId_batchId: { locationId, batchId: b.id } },
-    });
-    if (!here) throw invalid('Không tìm thấy lô ở vị trí trả', { field: 'batch_id' });
     const count = stockBase(b.sku.saleUnitType as SaleUnitType) === 'COUNT';
     const qtyG = count ? 0 : (l.qty_g ?? 0);
     // số quả chỉ có nghĩa với hàng đếm và "quả theo cân"; hàng cân khác bỏ qua

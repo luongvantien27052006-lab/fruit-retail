@@ -499,7 +499,7 @@ export abstract class StockLogsBase {
     if (hits.length)
       throw new AppError(
         'INVALID_STATE_TRANSITION',
-        'Phiếu lập sau lúc đếm của một phiếu kiểm kê đã chốt sổ — số đếm có thể đã gồm phần này; xóa phiếu, lập phiếu mới nếu hàng hỏng sau kiểm kê',
+        'Phiếu lập sau lúc đếm của một phiếu kiểm kê đã chốt sổ — số đếm có thể đã gồm phần này; nhờ Master xử lý',
       );
     const bal = await this.tx.stockBalance.findMany({
       where: { locationId: r.locationId, batchId: { in: r.lines.map((l) => l.batchId) } },

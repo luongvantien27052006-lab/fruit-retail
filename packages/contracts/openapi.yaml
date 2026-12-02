@@ -16387,6 +16387,9 @@ components:
           format: uuid
     StockLogLineInput:
       type: object
+      anyOf:
+        - required: [qty_g]
+        - required: [qty_units]
       additionalProperties: false
       required: [batch_id]
       properties:
@@ -16493,6 +16496,9 @@ components:
           description: 'ghi chú'
     StockLogLineAddRequest:
       type: object
+      anyOf:
+        - required: [qty_g]
+        - required: [qty_units]
       additionalProperties: false
       required: [version, batch_id]
       properties:
@@ -16517,6 +16523,7 @@ components:
       type: object
       additionalProperties: false
       required: [version]
+      minProperties: 2
       properties:
         version:
           type: integer

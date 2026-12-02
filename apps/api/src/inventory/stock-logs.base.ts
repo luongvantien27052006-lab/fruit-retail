@@ -90,7 +90,7 @@ export interface HeaderPatch {
   reason?: string;
   note?: string | null;
   recipient?: string | null;
-  totalValue?: bigint;
+  totalValue?: bigint | null;
   status?: LogRow['status'];
   approvedBy?: string;
   completedBy?: string;
@@ -141,6 +141,8 @@ const PHOTO_KINDS = ['PHOTO_SPOILAGE'];
 /** ảnh phải chụp trong 48 giờ trước khi gắn (không dùng ảnh cũ) */
 const PHOTO_MAX_AGE_MS = 48 * 3_600_000;
 const MAX_PHOTOS = 20;
+/** thời điểm chụp (máy khách khai) phải trong 10 phút trước lúc xin tải lên */
+const CAPTURE_SKEW_MS = 10 * 60_000;
 
 /** chiều số lượng theo kiểu bán: hàng đếm ⇒ đơn vị; hàng cân theo quả ⇒ gam (+ số quả); hàng cân khác ⇒ gam */
 export function qtyDims(t: string, g: number | undefined, u: number | undefined) {
@@ -219,8 +221,10 @@ export abstract class StockLogsBase {
   async list(q: LogListQuery) {
     const rows = await this.listRows({ locationIds: await this.readableWhere(), q });
     const page = rows.slice(0, q.limit);
+    const items = [];
+    for (const r of page) items.push(await this.wire(r, false)); // tuần tự: một kết nối giao dịch
     return {
-      items: await Promise.all(page.map((r) => this.wire(r, false))),
+      items,
       next_after: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
     };
   }
@@ -259,7 +263,7 @@ export abstract class StockLogsBase {
     });
     for (const l of prepared) await this.insertLine(id, { id: uuidv7(), ...l });
     const r = await this.load(id);
-    await this.audit(`${this.kind.resource}.create`, r);
+    await this.audit(`${this.kind.resource}.create`, r, { items: this.auditLines(r) });
     return this.wire(r, true);
   }
 
@@ -285,14 +289,14 @@ export abstract class StockLogsBase {
     if (r.lines.length >= MAX_LINES) throw invalid(`Một phiếu tối đa ${MAX_LINES} dòng`);
     const p = await this.prepareLine(r.locationId, l);
     await this.insertLine(id, { id: uuidv7(), ...p });
-    return this.bump(id, `${this.kind.resource}.line_add`, { batch: l.batch_id });
+    return this.bump(id, `${this.kind.resource}.line_add`, { batch: l.batch_id, qty_g: Number(p.g), qty_units: p.u });
   }
 
   async updateLine(id: string, lineId: string, version: number, l: LineQty) {
     const r = await this.lockEditable(id, version);
     const x = r.lines.find((y) => y.id === lineId);
     if (!x) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng');
-    const d = qtyDims(x.sku.saleUnitType, l.qty_g, l.qty_units);
+    const d = await this.prepareLine(r.locationId, { batch_id: x.batchId, qty_g: l.qty_g, qty_units: l.qty_units });
     await this.patchLine(lineId, { qtyG: d.g, qtyUnits: d.u });
     return this.bump(id, `${this.kind.resource}.line_update`, {
       line: lineId,
@@ -312,12 +316,12 @@ export abstract class StockLogsBase {
 
   /** xóa phiếu tạm: người tạo hoặc người duyệt ở vị trí; phiếu hủy sinh từ kiểm kê chỉ xóa qua phiếu kiểm */
   async remove(id: string) {
-    const r = await this.lockEditable(id, undefined);
+    const r = await this.lockEditable(id, undefined, false, false);
     if (r.createdBy !== this.principal().userId && !(await this.canApproveAt(r.location)))
       throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo hoặc người duyệt được xóa phiếu tạm');
     await this.unlinkAll(r);
     await this.deleteHeader(id);
-    await this.audit(`${this.kind.resource}.delete`, r);
+    await this.audit(`${this.kind.resource}.delete`, r, { items: this.auditLines(r) });
     return { id, deleted: true };
   }
 
@@ -338,10 +342,14 @@ export abstract class StockLogsBase {
     if (r.version !== version) throw versionConflict(r.version);
     if (!(await this.scope.hasLocation(this.kind.createPerm, r.location)) && !(await this.canApproveAt(r.location)))
       throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền ở vị trí này');
+    // chỉ người tạo gắn ảnh (người duyệt không tự cung cấp bằng chứng cho phiếu mình duyệt)
+    if (r.createdBy !== p.userId) throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo phiếu được gắn ảnh');
     if (lineId !== undefined) {
       if (!this.kind.lineOwner) throw invalid('Phiếu này chỉ gắn ảnh cho cả phiếu', { field: 'line_id' });
       if (!r.lines.some((l) => l.id === lineId)) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng');
     }
+    // khóa dòng file (sau khóa phiếu) ⇒ hai lần gắn đồng thời cùng một ảnh vào hai phiếu không cùng lọt kiểm "chưa gắn"
+    await this.tx.$queryRaw`SELECT id FROM core.files WHERE id = ${fileId}::uuid FOR UPDATE`;
     const f = await this.tx.file.findUnique({
       where: { id: fileId },
       select: {
@@ -350,6 +358,7 @@ export abstract class StockLogsBase {
         status: true,
         createdBy: true,
         capturedAt: true,
+        createdAt: true,
         captureSource: true,
         duplicateOfId: true,
       },
@@ -361,8 +370,15 @@ export abstract class StockLogsBase {
     if (!PHOTO_KINDS.includes(f.kind) || f.captureSource !== 'CAMERA')
       throw invalid('Cần ảnh chụp trực tiếp bằng camera của ứng dụng (loại ảnh hủy hàng)', { field: 'file_id' });
     const now = Date.now();
-    if (!f.capturedAt || f.capturedAt.getTime() < now - PHOTO_MAX_AGE_MS || f.capturedAt.getTime() > now + 300_000)
-      throw invalid('Ảnh phải có thời điểm chụp trong 48 giờ gần đây', { field: 'file_id' });
+    // tuổi ảnh đo theo giờ MÁY CHỦ lúc xin tải lên (thời điểm chụp do máy khách khai — chỉ chấp nhận khi sát lúc tải)
+    const up = f.createdAt.getTime();
+    if (
+      up < now - PHOTO_MAX_AGE_MS ||
+      !f.capturedAt ||
+      f.capturedAt.getTime() < up - CAPTURE_SKEW_MS ||
+      f.capturedAt.getTime() > up + 300_000
+    )
+      throw invalid('Ảnh phải chụp ngay trước khi tải lên và trong 48 giờ gần đây', { field: 'file_id' });
     if (f.duplicateOfId) throw invalid('Ảnh trùng một ảnh đã tải trước đó — chụp ảnh mới', { field: 'file_id' });
     if (await this.tx.fileLink.findFirst({ where: { fileId }, select: { fileId: true } }))
       throw invalid('Ảnh đã gắn vào chứng từ khác', { field: 'file_id' });
@@ -398,6 +414,7 @@ export abstract class StockLogsBase {
       throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu không còn là phiếu tạm', { status: r.status });
     if (r.version !== version) throw versionConflict(r.version);
     await this.requireActor(r);
+    if (r.createdBy !== this.principal().userId) throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo được gửi phiếu');
     await this.assertStocktakeDone(r);
     if (!r.lines.length) throw invalid('Phiếu chưa có dòng');
     if (this.kind.photoRequired && (await this.photoCount(r)) === 0)
@@ -406,7 +423,7 @@ export abstract class StockLogsBase {
     await this.patchHeader(id, {
       status: 'PENDING_APPROVAL',
       bumpVersion: true,
-      ...(total != null ? { totalValue: total } : {}),
+      totalValue: total, // null khi có lô chờ giá (ghi đè tổng của lần gửi trước)
     });
     return this.bump(id, `${this.kind.resource}.submit`, { total_value: total?.toString() ?? null }, false);
   }
@@ -436,6 +453,19 @@ export abstract class StockLogsBase {
     const r = await this.lockState(id, version, 'PENDING_APPROVAL');
     await this.requireApprover(r);
     if (r.createdBy === p.userId) throw new AppError('ACTION_FORBIDDEN', 'Người duyệt phải khác người tạo phiếu');
+    if (r.stocktake) {
+      const st = await this.tx.stocktake.findUniqueOrThrow({
+        where: { id: r.stocktake.id },
+        select: { createdBy: true, lines: { where: { countedBy: p.userId }, select: { id: true }, take: 1 } },
+      });
+      if (st.createdBy === p.userId || st.lines.length)
+        throw new AppError(
+          'ACTION_FORBIDDEN',
+          'Người duyệt không được là người tạo / người đếm phiếu kiểm sinh ra phiếu hủy',
+        );
+    }
+    if (await this.photoUploadedBy(r, p.userId))
+      throw new AppError('ACTION_FORBIDDEN', 'Người duyệt không được là người cung cấp ảnh của phiếu');
     await this.assertStocktakeDone(r);
     if (this.kind.photoRequired && (await this.photoCount(r)) === 0)
       throw invalid('Phiếu hủy bắt buộc ít nhất một ảnh chụp trực tiếp', { field: 'photos' });
@@ -455,7 +485,18 @@ export abstract class StockLogsBase {
       throw new AppError('STOCK_INSUFFICIENT', 'Lượng trên phiếu vượt tồn của lô ở vị trí này — trả về để sửa', {
         batches: short.map((l) => l.batch.code),
       });
-    const now = r.lines.map((l) => batchValue(l.batch, l.sku.saleUnitType, l.qtyG, l.qtyUnits));
+    // giá lô đọc lại SAU khóa lô (giá có thể vừa đổi khi chờ khóa)
+    const prices = new Map(
+      (
+        await this.tx.inventoryBatch.findMany({
+          where: { id: { in: r.lines.map((l) => l.batchId) } },
+          select: { id: true, qtyInG: true, qtyInUnits: true, invoiceAmount: true, landedExtraAmount: true },
+        })
+      ).map((b) => [b.id, b]),
+    );
+    const now = r.lines.map((l) =>
+      batchValue(prices.get(l.batchId) ?? l.batch, l.sku.saleUnitType, l.qtyG, l.qtyUnits),
+    );
     const unknown = now.some((v) => v == null) || r.totalValue == null;
     const nowTotal = now.reduce<bigint>((a, v) => a + (v ?? 0n), 0n);
     const amount = r.totalValue != null && r.totalValue > nowTotal ? r.totalValue : nowTotal;
@@ -465,6 +506,15 @@ export abstract class StockLogsBase {
         reason: d.reason,
         value: unknown ? null : amount.toString(),
       });
+    // dòng hạn mức đòi mã PIN / ghi chú lúc duyệt: chưa hỗ trợ ở đây ⇒ không cho duyệt (không bỏ qua yêu cầu)
+    if (d.requiresPin || d.requiresNote)
+      throw new AppError(
+        'ACTION_FORBIDDEN',
+        'Hạn mức của bạn đòi xác nhận mã PIN / ghi chú — chưa hỗ trợ, chuyển Master duyệt',
+        {
+          reason: 'CONFIRMATION_REQUIRED',
+        },
+      );
     await this.patchHeader(id, { status: 'COMPLETED', approvedBy: p.userId, completedBy: p.userId, bumpVersion: true });
     const ms: MovementInput[] = r.lines.map((l, i) => ({
       locationId: r.locationId,
@@ -539,15 +589,13 @@ export abstract class StockLogsBase {
     const b = await this.tx.stockBalance.findFirst({
       where: { locationId, batchId: l.batch_id },
       select: {
-        onHandG: true,
-        onHandUnits: true,
         batch: { select: { skuId: true, status: true, sku: { select: { saleUnitType: true } } } },
       },
     });
-    if (!b || b.batch.status === 'WRITTEN_OFF' || (b.onHandG <= 0n && b.onHandUnits <= 0))
-      throw invalid('Lô không còn tồn ở vị trí này', { field: 'batch_id' });
+    // lúc lập chỉ kiểm lô có ở vị trí — KHÔNG so lượng với tồn (lỗi "vượt tồn" là câu hỏi dò tồn sổ, phá đếm mù); lượng
+    // kiểm dưới khóa lô lúc duyệt
+    if (!b || b.batch.status === 'WRITTEN_OFF') throw invalid('Lô không có ở vị trí này', { field: 'batch_id' });
     const d = qtyDims(b.batch.sku.saleUnitType, l.qty_g, l.qty_units);
-    if (d.g > b.onHandG || d.u > b.onHandUnits) throw invalid('Lượng vượt tồn của lô ở vị trí này', { field: 'qty_g' });
     return { batchId: l.batch_id, skuId: b.batch.skuId, g: d.g, u: d.u };
   }
 
@@ -585,6 +633,23 @@ export abstract class StockLogsBase {
         ],
       },
     });
+  }
+  private auditLines(r: LogRow) {
+    return r.lines.map((l) => ({ batch: l.batch.code, qty_g: Number(l.qtyG), qty_units: l.qtyUnits }));
+  }
+  private async photoUploadedBy(r: LogRow, userId: string) {
+    const n = await this.tx.fileLink.count({
+      where: {
+        file: { createdBy: userId },
+        OR: [
+          { ownerType: this.kind.logOwner, ownerId: r.id },
+          ...(this.kind.lineOwner
+            ? [{ ownerType: this.kind.lineOwner, ownerId: { in: r.lines.map((l) => l.id) } }]
+            : []),
+        ],
+      },
+    });
+    return n > 0;
   }
   private async unlinkAll(r: LogRow) {
     if (this.kind.lineOwner)
@@ -651,7 +716,11 @@ export abstract class StockLogsBase {
     return r;
   }
   /** phiếu tạm sửa được; phiếu hủy sinh từ kiểm kê chỉ sửa qua phiếu kiểm (giữ khớp lượng "hủy ngay") — trừ gỡ ảnh */
-  private async lockEditable(id: string, version: number | undefined, photosOnly = false) {
+  /**
+   * Phiếu tạm sửa được — CHỈ người tạo sửa nội dung / ảnh và gửi (người duyệt chỉ trả về / duyệt / xóa): người duyệt sửa
+   * phiếu của người khác rồi tự gửi, tự duyệt sẽ vô hiệu "người tạo ≠ người duyệt" (review bảo mật lát 5).
+   */
+  private async lockEditable(id: string, version: number | undefined, photosOnly = false, creatorOnly = true) {
     const r = await this.lockAny(id);
     if (r.status !== 'DRAFT')
       throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu không còn là phiếu tạm', { status: r.status });
@@ -663,6 +732,8 @@ export abstract class StockLogsBase {
         { stocktake: r.stocktake.code },
       );
     await this.requireActor(r);
+    if (creatorOnly && r.createdBy !== this.principal().userId)
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo được sửa / gửi phiếu — người duyệt trả về hoặc xóa');
     return r;
   }
 
@@ -724,7 +795,7 @@ export abstract class StockLogsBase {
       recipient: r.recipient,
       total_value: r.totalValue == null ? null : Number(r.totalValue),
       stocktake: r.stocktake ? { id: r.stocktake.id, code: r.stocktake.code } : null,
-      created_by: { id: r.creator.id, name: r.creator.staff?.fullName ?? r.creator.email },
+      created_by: { id: r.creator.id, name: r.creator.staff?.fullName ?? null },
       created_at: r.createdAt,
       submitted_at: r.submittedAt,
       approved_by: r.approvedBy,

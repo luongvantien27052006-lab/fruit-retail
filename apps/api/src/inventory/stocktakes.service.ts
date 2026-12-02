@@ -70,7 +70,10 @@ const INCLUDE = {
       sku: { select: { id: true, skuCode: true, name: true, saleUnitType: true, shrinkNormBpsWeek: true } },
     },
   },
-  spoilages: { select: { id: true, code: true, status: true, reasonCode: true }, orderBy: { code: 'asc' } },
+  spoilages: {
+    select: { id: true, code: true, status: true, reasonCode: true, createdBy: true },
+    orderBy: { code: 'asc' },
+  },
 } satisfies Prisma.StocktakeInclude;
 type Row = Prisma.StocktakeGetPayload<{ include: typeof INCLUDE }>;
 type LineRow = Row['lines'][number];
@@ -376,7 +379,8 @@ export class StocktakesService {
       if (l.spoiledG + d.g > (cur.g > 0n ? cur.g : 0n) || l.spoiledUnits + d.u > (cur.u > 0 ? cur.u : 0))
         throw invalid('Lượng hủy vượt tồn sổ của lô ở vị trí này', { field: 'qty_g' });
     }
-    let log = r.spoilages.find((x) => x.status === 'DRAFT' && x.reasonCode === reason.code);
+    // mỗi người một phiếu hủy theo lý do (không thêm lượng vào phiếu do người khác tạo — bốn mắt của phiếu hủy)
+    let log = r.spoilages.find((x) => x.status === 'DRAFT' && x.reasonCode === reason.code && x.createdBy === p.userId);
     if (!log) {
       const [code] = await nextCodes(this.tx, 'HH', 1); // bộ đếm cuối cùng (không khóa lô nào)
       const sid = uuidv7();
@@ -391,7 +395,7 @@ export class StocktakesService {
           createdBy: p.userId,
         },
       });
-      log = { id: sid, code: code as string, status: 'DRAFT', reasonCode: reason.code };
+      log = { id: sid, code: code as string, status: 'DRAFT', reasonCode: reason.code, createdBy: p.userId };
     }
     const existing = await this.tx.spoilageLine.findUnique({
       where: { spoilageId_batchId: { spoilageId: log.id, batchId: l.batchId } },
@@ -457,6 +461,7 @@ export class StocktakesService {
       });
     // tuần tự hóa các lần gửi cùng vị trí: lần sau thấy phiếu vừa hoàn thành (mốc định mức mới) — phiếu → advisory
     await this.lockLocation(r.locationId);
+    await this.assertNoPriorLogs(id, r.locationId);
     const since = await this.lastCountedAt(r.locationId, [...new Set(r.lines.map((l) => l.skuId))]);
     const seeBook = await this.seesBook(r);
     const now = Date.now();
@@ -668,6 +673,7 @@ export class StocktakesService {
         `Lô đã được phiếu kiểm khác điều chỉnh sau lúc đếm — trả về và đếm lại: ${stale.map((x) => x.code).join(', ')}`,
         { batches: stale.map((x) => x.code) },
       );
+    await this.assertNoPriorLogs(id, r.locationId);
     const ms: MovementInput[] = r.lines
       .filter((l) => (l.varianceG ?? 0n) !== 0n || (l.varianceUnits ?? 0) !== 0)
       .map((l) => ({
@@ -720,6 +726,45 @@ export class StocktakesService {
       else if (x.first) out.set(x.sku_id, { at: x.first, counted: false });
     }
     return out;
+  }
+
+  /**
+   * Phiếu hủy / dùng nội bộ (không liên kết phiếu kiểm này) lập TRƯỚC lúc đếm lô: hàng đã tách khỏi kệ ⇒ số đếm không có,
+   * mà tồn sổ chụp lúc đếm vẫn còn ⇒ (1) phiếu còn mở: chặn — duyệt / xóa trước (duyệt sau khi phiếu kiểm xong sẽ trừ hai
+   * lần); (2) đã duyệt SAU lúc đếm: tồn sổ chụp đã cũ ⇒ đếm lại lô. Kiểm lúc gửi và lúc ghi (dưới khóa lô).
+   */
+  private async assertNoPriorLogs(id: string, locationId: string) {
+    const open = await this.tx.$queryRaw<{ code: string }[]>`
+      SELECT DISTINCT d.code FROM core.stocktake_lines l
+        JOIN (SELECT s.code, s.created_at, s.status, x.batch_id, s.stocktake_id FROM core.spoilage_logs s
+                JOIN core.spoilage_lines x ON x.spoilage_id = s.id WHERE s.location_id = ${locationId}::uuid
+              UNION ALL
+              SELECT u.code, u.created_at, u.status, x.batch_id, NULL FROM core.internal_use_logs u
+                JOIN core.internal_use_lines x ON x.internal_use_id = u.id WHERE u.location_id = ${locationId}::uuid) d
+          ON d.batch_id = l.batch_id
+       WHERE l.stocktake_id = ${id}::uuid AND d.status IN ('DRAFT', 'PENDING_APPROVAL')
+         AND d.stocktake_id IS DISTINCT FROM ${id}::uuid AND d.created_at < l.counted_at`;
+    if (open.length)
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        `Còn phiếu hủy / dùng nội bộ lập trước lúc đếm chưa xử lý (${open.map((x) => x.code).join(', ')}) — duyệt hoặc xóa trước, rồi đếm lại lô`,
+        { documents: open.map((x) => x.code) },
+      );
+    const late = await this.tx.$queryRaw<{ code: string }[]>`
+      SELECT DISTINCT b.code FROM core.stocktake_lines l
+        JOIN core.stock_movements m ON m.batch_id = l.batch_id AND m.location_id = ${locationId}::uuid
+        JOIN core.inventory_batches b ON b.id = l.batch_id
+        LEFT JOIN core.spoilage_logs s ON m.source_type = 'spoilage' AND s.id = m.source_id
+        LEFT JOIN core.internal_use_logs u ON m.source_type = 'internal_use' AND u.id = m.source_id
+       WHERE l.stocktake_id = ${id}::uuid AND m.movement_type IN ('SPOILAGE', 'INTERNAL_USE') AND m.reversal_of_id IS NULL
+         AND m.created_at > l.counted_at AND COALESCE(s.created_at, u.created_at) < l.counted_at
+         AND s.stocktake_id IS DISTINCT FROM ${id}::uuid`;
+    if (late.length)
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        `Lô vừa trừ kho bởi phiếu hủy / dùng nội bộ lập trước lúc đếm — đếm lại các lô: ${late.map((x) => x.code).join(', ')}`,
+        { batches: late.map((x) => x.code) },
+      );
   }
 
   /** khóa giao dịch theo vị trí cho tập lô của phiếu kiểm mở (chống hai phiếu cùng thêm một lô) — không khóa hàng nào */

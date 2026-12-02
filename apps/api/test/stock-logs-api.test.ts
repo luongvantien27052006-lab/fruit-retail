@@ -55,11 +55,11 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     );
     return id;
   }
-  async function stock(skuId: string, g: number, perKg: number) {
+  async function stock(skuId: string, g: number, perKg: number | null) {
     const r = await e.master.post('/admin/receipts', {
       supplier_id: supplier,
       location_id: shelf,
-      lines: [{ sku_id: skuId, containers: 0, gross_g: g, invoice_price_per_kg: perKg }],
+      lines: [{ sku_id: skuId, containers: 0, gross_g: g, ...(perKg != null ? { invoice_price_per_kg: perKg } : {}) }],
     });
     const d = await e.master.post(`/admin/receipts/${r.body.id as string}/complete`, { version: r.body.version });
     expect(d.status).toBe(200);
@@ -294,5 +294,164 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     expect(await bal(b)).toBe(4500);
     await ledgerOk();
     expect(await pending()).not.toContain(sp.code);
+  });
+
+  /** phiếu hủy đã gắn ảnh của người tạo, chưa gửi */
+  async function draft(c: Client & { userId: string }, b: string, g: number) {
+    const s = ok(
+      await c.post('/admin/spoilages', {
+        location_id: shelf,
+        reason_code: 'ROTTEN',
+        lines: [{ batch_id: b, qty_g: g }],
+      }),
+      201,
+    );
+    return ok(await c.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: await photo(c.userId) }));
+  }
+
+  it('bốn mắt: người duyệt không sửa / gắn ảnh / gửi phiếu của người khác; lập phiếu không dò được tồn (vượt tồn chỉ chặn lúc duyệt)', async () => {
+    const kiwi = await sku('Kiwi');
+    const b = await stock(kiwi, 2000, 50000);
+    let s = await draft(sm, b, 100);
+    expect(
+      err(await sm2.patch(`/admin/spoilages/${s.id}/lines/${s.lines[0]?.id}`, { version: s.version, qty_g: 1900 })),
+    ).toEqual([403, 'ACTION_FORBIDDEN']);
+    expect(
+      err(await sm2.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: await photo(sm2.userId) })),
+    ).toEqual([403, 'ACTION_FORBIDDEN']);
+    expect(err(await sm2.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    expect(err(await sm2.patch(`/admin/spoilages/${s.id}`, { version: s.version, note: 'x' }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    // lượng vượt tồn: lập / sửa được (không lộ tồn), duyệt bị chặn
+    s = ok(await sm.patch(`/admin/spoilages/${s.id}/lines/${s.lines[0]?.id}`, { version: s.version, qty_g: 99999 }));
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
+    expect(err(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
+      422,
+      'STOCK_INSUFFICIENT',
+    ]);
+    // chờ duyệt: gỡ ảnh bị chặn; trả về rồi người tạo gỡ được
+    const fid = s.photos[0]?.file_id as string;
+    expect(err(await sm.delete(`/admin/spoilages/${s.id}/photos/${fid}?version=${s.version}`))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    s = ok(await sm2.post(`/admin/spoilages/${s.id}/reject`, { version: s.version, reason: 'Sửa lượng' }));
+    s = ok(await sm.delete(`/admin/spoilages/${s.id}/photos/${fid}?version=${s.version}`));
+    expect(s.photos).toEqual([]);
+    // người duyệt xóa được phiếu tạm (kèm dòng)
+    expect((await sm2.delete(`/admin/spoilages/${s.id}`)).body).toEqual({ id: s.id, deleted: true });
+    expect(await bal(b)).toBe(2000);
+  });
+
+  it('phiếu hủy lập trước lúc đếm: phiếu kiểm không gửi khi còn mở; duyệt sau lúc đếm ⇒ đếm lại (không trừ hai lần)', async () => {
+    const pear = await sku('Lê');
+    const b = await stock(pear, 10000, 30000);
+    let s = await draft(sm, b, 3000);
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
+    let st = (await e.master.post('/admin/stocktakes', { location_id: shelf, sku_ids: [pear] })).body as {
+      id: string;
+      version: number;
+      lines: { id: string }[];
+    };
+    st = (
+      await e.master.patch(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}`, {
+        version: st.version,
+        counted_g: 7000,
+        explanation: 'Đã tách 3 kg hỏng',
+      })
+    ).body as typeof st;
+    // phiếu hủy lập trước lúc đếm còn mở ⇒ phiếu kiểm không gửi được
+    const submit = () => e.master.post(`/admin/stocktakes/${st.id}/submit`, { version: st.version });
+    expect(err(await submit())).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    // duyệt phiếu hủy (tồn 7.000) ⇒ phiếu kiểm vẫn chặn: tồn sổ chụp lúc đếm đã cũ ⇒ đếm lại
+    ok(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }));
+    expect(await bal(b)).toBe(7000);
+    expect(err(await submit())).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    for (const g of [7001, 7000])
+      st = (
+        await e.master.patch(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}`, {
+          version: st.version,
+          counted_g: g,
+        })
+      ).body as typeof st;
+    expect((await submit()).body.status).toBe('COMPLETED');
+    expect(await bal(b)).toBe(7000); // không trừ hai lần
+  });
+
+  it('lô chờ giá: tổng giá trị để trống (kể cả gửi lại); cửa hàng trưởng không duyệt, Master duyệt', async () => {
+    const plum = await sku('Mận');
+    const priced = await stock(plum, 2000, 40000);
+    const pending = await stock(plum, 2000, null);
+    let s = await draft(sm, priced, 500);
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
+    expect(s.total_value).toBe(20000);
+    s = ok(await sm2.post(`/admin/spoilages/${s.id}/reject`, { version: s.version, reason: 'Thêm lô' }));
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/lines`, { version: s.version, batch_id: pending, qty_g: 300 }));
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
+    expect(s.total_value).toBeNull();
+    expect(s.lines.map((l) => l.value_amount)).toEqual(expect.arrayContaining([20000, null]));
+    expect(err(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    expect(err(await e.master.post(`/admin/spoilages/${s.id}/approve`, { version: s.version - 1 }))).toEqual([
+      409,
+      'VERSION_CONFLICT',
+    ]);
+    ok(await e.master.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }));
+    expect([await bal(priced), await bal(pending)]).toEqual([1500, 1700]);
+  });
+
+  it('dùng nội bộ: không gắn ảnh theo dòng; đổi mục đích cần người nhận; Master hủy đảo; danh sách lọc + phạm vi', async () => {
+    const melon = await sku('Dưa');
+    const b = await stock(melon, 3000, 20000);
+    let u = ok(
+      await sm.post('/admin/internal-uses', {
+        location_id: shelf,
+        purpose: 'DISPLAY',
+        lines: [{ batch_id: b, qty_g: 1000 }],
+      }),
+      201,
+    );
+    expect(
+      err(
+        await sm.post(`/admin/internal-uses/${u.id}/photos`, {
+          version: u.version,
+          file_id: await photo(sm.userId),
+          line_id: u.lines[0]?.id,
+        }),
+      ),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    expect(err(await sm.patch(`/admin/internal-uses/${u.id}`, { version: u.version, purpose: 'STAFF_USE' }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    u = ok(
+      await sm.patch(`/admin/internal-uses/${u.id}`, {
+        version: u.version,
+        purpose: 'STAFF_USE',
+        recipient: 'Tổ bán hàng',
+      }),
+    );
+    u = ok(await sm.post(`/admin/internal-uses/${u.id}/submit`, { version: u.version }));
+    u = ok(await sm2.post(`/admin/internal-uses/${u.id}/approve`, { version: u.version }));
+    expect(await bal(b)).toBe(2000);
+    ok(await e.master.post(`/admin/internal-uses/${u.id}/cancel`, { version: u.version, reason: 'Ghi nhầm' }));
+    expect(await bal(b)).toBe(3000);
+    await ledgerOk();
+    const list = await sm.get(
+      `/admin/internal-uses?status=CANCELLED&location_id=${shelf}&q=${u.code.slice(0, 4)}&limit=1`,
+    );
+    expect(list.status).toBe(200);
+    expect(schemaErrors('StockLogList', list.body)).toEqual([]);
+    expect((list.body as { items: { id: string }[] }).items.map((x) => x.id)).toEqual([u.id]);
+    const other = await e.storeManager();
+    expect(err(await other.get(`/admin/internal-uses/${u.id}`))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect((await other.get('/admin/internal-uses')).body.items).toEqual([]);
   });
 });

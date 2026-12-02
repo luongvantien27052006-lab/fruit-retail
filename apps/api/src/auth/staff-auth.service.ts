@@ -140,6 +140,8 @@ export class StaffAuthService {
           ...pair,
           staff: { user_id: staff.userId, staff_code: staff.staffCode, full_name: staff.fullName },
           device_id: device.id,
+          // nơi đặt máy — app chọn vị trí nhận hàng của đúng kho / cửa hàng (CP05 lát 6b)
+          device_place: { store_id: device.storeId, warehouse_id: device.warehouseId },
         };
       },
     );

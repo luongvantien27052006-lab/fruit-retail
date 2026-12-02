@@ -15243,7 +15243,7 @@ components:
         thiết bị này; /auth/refresh kèm `device_proof`. Sai mã NV / sai PIN / tạm khóa / không thuộc cửa hàng của thiết bị ⇒
         cùng một lỗi 401.
       type: object
-      required: [access_token, access_token_expires_at, refresh_token, session_id, amr, staff, device_id]
+      required: [access_token, access_token_expires_at, refresh_token, session_id, amr, staff, device_id, device_place]
       additionalProperties: false
       properties:
         access_token:
@@ -15263,6 +15263,18 @@ components:
         device_id:
           type: string
           format: uuid
+        device_place:
+          type: object
+          description: 'Nơi đặt máy (đúng một trường có giá trị): cửa hàng hoặc kho tổng (máy tính bảng nhận hàng — CP05 NC-42)'
+          required: [store_id, warehouse_id]
+          additionalProperties: false
+          properties:
+            store_id:
+              type: [string, 'null']
+              format: uuid
+            warehouse_id:
+              type: [string, 'null']
+              format: uuid
         staff:
           type: object
           required: [user_id, staff_code, full_name]

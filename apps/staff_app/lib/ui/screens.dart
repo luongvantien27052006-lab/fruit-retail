@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../receiving/receiving.dart';
 
 import '../app_controller.dart';
 import '../core/api_client.dart';
@@ -388,12 +389,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 'Mã NV ${staff?.staffCode ?? ''} · ${c.identity?.name ?? ''}',
               ),
               const SizedBox(height: 16),
-              Text(switch (c.identity?.mode) {
-                StaffMode.counter => 'Màn bán hàng có ở CP07.',
-                StaffMode.tablet => 'Soạn đơn, kiểm kho có ở CP06/CP14.',
-                StaffMode.shipper => 'Danh sách giao hàng có ở CP15.',
-                null => '',
-              }),
+              Text(
+                c.session?.warehouseId != null
+                    ? 'Máy đặt ở kho tổng: nhận hàng từ nhà cung cấp.'
+                    : switch (c.identity?.mode) {
+                        StaffMode.counter => 'Màn bán hàng có ở CP07.',
+                        StaffMode.tablet =>
+                          'Soạn đơn, kiểm kho có ở CP06/CP14.',
+                        StaffMode.shipper => 'Danh sách giao hàng có ở CP15.',
+                        null => '',
+                      },
+              ),
+              // máy đặt ở kho tổng (máy tính bảng hoặc máy tính): nhận hàng nhà cung cấp (CP05 lát 6b)
+              if (c.session?.warehouseId != null) ...[
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  key: const Key('open_receiving'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ReceivingStartScreen(c: c),
+                    ),
+                  ),
+                  icon: const Icon(Icons.inventory_2_outlined),
+                  label: const Text('Nhận hàng từ nhà cung cấp'),
+                ),
+              ],
               const SizedBox(height: 16),
               OutlinedButton(
                 key: const Key('ping'),

@@ -19,6 +19,14 @@ class FakeApi {
   int tokenSeq = 1;
   bool failNetwork = false;
 
+  /// nơi đặt máy trả trong đăng nhập (kho tổng ⇒ máy tính bảng nhận hàng — CP05 lát 6b)
+  String? warehouseId;
+  String? storeId = '00000000-0000-4000-8000-0000000000s1';
+
+  /// route thêm cho request đã xác thực (test màn nhận hàng); null ⇒ 404
+  Future<http.Response?> Function(http.Request req, Map<String, dynamic>? body)?
+  extra;
+
   /// lỗi kết nối TRƯỚC khi gửi (giống dart:io khi server từ chối kết nối)
   bool failConnect = false;
   Duration refreshDelay = Duration.zero;
@@ -162,6 +170,10 @@ class FakeApi {
           'session_id': '00000000-0000-4000-8000-0000000000aa',
           'amr': ['pin'],
           'device_id': dev,
+          'device_place': {
+            'store_id': warehouseId == null ? storeId : null,
+            'warehouse_id': warehouseId,
+          },
           'staff': {
             'user_id': 'u1',
             'staff_code': 'NV01',
@@ -234,6 +246,16 @@ class FakeApi {
               {'id': 's1', 'current': true},
             ],
           });
+        }
+        final more = extra;
+        if (more != null) {
+          final r = await more(
+            req,
+            req.body.isEmpty
+                ? null
+                : jsonDecode(req.body) as Map<String, dynamic>,
+          );
+          if (r != null) return r;
         }
         return _err(404, 'RESOURCE_NOT_FOUND', 'Không có');
     }

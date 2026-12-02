@@ -64,11 +64,17 @@ class StaffSession {
     required this.refresh,
     required this.sessionId,
     required this.staff,
+    this.storeId,
+    this.warehouseId,
   });
   String access;
   String refresh;
   final String sessionId;
   final StaffInfo staff;
+
+  /// nơi đặt máy (đúng một có giá trị) — máy tính bảng ở kho tổng nhận hàng vào vị trí của kho đó (CP05 lát 6b)
+  final String? storeId;
+  final String? warehouseId;
 
   /// lượt refresh đang chạy CỦA PHIÊN NÀY (review lát 9: không dùng chung giữa hai nhân viên trên cùng client)
   Future<void>? refreshing;
@@ -133,7 +139,15 @@ class ApiClient {
     return false;
   }
 
-  Uri _u(String path) => base.replace(path: '${base.path}/v1$path');
+  /// đường dẫn API, có thể kèm chuỗi truy vấn (`/admin/receipts?status=DRAFT`) — tách phần truy vấn, không mã hóa `?`
+  Uri _u(String path) {
+    final q = path.indexOf('?');
+    final p = q < 0 ? path : path.substring(0, q);
+    return base.replace(
+      path: '${base.path}/v1$p',
+      query: q < 0 ? null : path.substring(q + 1),
+    );
+  }
 
   Map<String, String> _headers(
     DeviceIdentity id, {
@@ -285,6 +299,11 @@ class ApiClient {
         staffCode: s['staff_code'] as String? ?? code,
         fullName: s['full_name'] as String? ?? code,
       ),
+      storeId:
+          (b['device_place'] as Map<String, dynamic>?)?['store_id'] as String?,
+      warehouseId:
+          (b['device_place'] as Map<String, dynamic>?)?['warehouse_id']
+              as String?,
     );
   }
 

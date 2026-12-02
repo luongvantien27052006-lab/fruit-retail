@@ -23,7 +23,8 @@ export async function assertEvidencePhoto(
   kinds: readonly string[],
   kindLabel: string,
 ) {
-  await db.$queryRaw`SELECT id FROM core.files WHERE id = ${fileId}::uuid FOR UPDATE`;
+  // chỉ khóa file của chính người gắn (không giữ khóa file của người khác)
+  await db.$queryRaw`SELECT id FROM core.files WHERE id = ${fileId}::uuid AND created_by = ${userId}::uuid FOR UPDATE`;
   const f = await db.file.findUnique({
     where: { id: fileId },
     select: {

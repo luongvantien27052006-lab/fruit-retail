@@ -303,6 +303,11 @@ model Location {
   supplierReturns SupplierReturn[]
   movements       StockMovement[]
   balances        StockBalance[]
+  transfersFrom   Transfer[]           @relation("TransferFrom")
+  transfersTo     Transfer[]           @relation("TransferTo")
+  stocktakes      Stocktake[]
+  spoilageLogs    SpoilageLog[]
+  internalUses    InternalUseLog[]
 
   @@unique([storeId, code])
   @@unique([warehouseId, code])
@@ -405,6 +410,10 @@ model Sku {
   returnLines             SupplierReturnLine[]
   movements               StockMovement[]
   balances                StockBalance[]
+  transferLines           TransferLine[]
+  stocktakeLines          StocktakeLine[]
+  spoilageLines           SpoilageLine[]
+  internalUseLines        InternalUseLine[]
 
   @@index([productId])
   @@map("skus")
@@ -841,6 +850,10 @@ model InventoryBatch {
   movements         StockMovement[]
   balances          StockBalance[]
   returnLines       SupplierReturnLine[]
+  transferLines     TransferLine[]
+  stocktakeLines    StocktakeLine[]
+  spoilageLines     SpoilageLine[]
+  internalUseLines  InternalUseLine[]
 
   @@index([skuId, expiryDate])
   @@index([status])
@@ -1064,6 +1077,10 @@ model User {
   brandUpdates           BrandSettings[]
   receiptsCreated        GoodsReceipt[]            @relation("ReceiptCreator")
   supplierReturnsCreated SupplierReturn[]          @relation("SupplierReturnCreator")
+  transfersCreated       Transfer[]                @relation("TransferCreator")
+  stocktakesCreated      Stocktake[]               @relation("StocktakeCreator")
+  spoilagesCreated       SpoilageLog[]             @relation("SpoilageCreator")
+  internalUsesCreated    InternalUseLog[]          @relation("InternalUseCreator")
 
   @@map("users")
   @@schema("core")
@@ -1575,4 +1592,258 @@ model IdempotencyKey {
   @@index([expiresAt])
   @@map("idempotency_keys")
   @@schema("integration")
+}
+
+// ───────────────────────────── M06 sổ kho: điều chuyển, kiểm kê, hủy hàng, dùng nội bộ (CP06) ─────────────────────────────
+
+/// Điều chuyển (máy trạng thái transfer.json — §5.10, §21.3.2)
+enum TransferStatus {
+  DRAFT
+  PICKING
+  IN_TRANSIT
+  RECEIVED
+  CLOSED
+  CANCELLED
+
+  @@schema("core")
+}
+
+/// Phiếu điều chuyển kho tổng → cửa hàng (hoặc giữa các vị trí). Xuất: cân; nhận: cân lại; chênh lệch có lý do.
+model Transfer {
+  id             String         @id @db.Uuid
+  /// CK{yyMMdd}-{số}
+  code           String         @unique
+  fromLocationId String         @map("from_location_id") @db.Uuid
+  toLocationId   String         @map("to_location_id") @db.Uuid
+  status         TransferStatus @default(DRAFT)
+  note           String?
+  /// hạn nhận dự kiến (quá hạn ⇒ cảnh báo)
+  expectedAt     DateTime?      @map("expected_at") @db.Timestamptz(6)
+  version        Int            @default(0)
+  createdBy      String         @map("created_by") @db.Uuid
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  shippedAt      DateTime?      @map("shipped_at") @db.Timestamptz(6)
+  shippedBy      String?        @map("shipped_by") @db.Uuid
+  receivedAt     DateTime?      @map("received_at") @db.Timestamptz(6)
+  receivedBy     String?        @map("received_by") @db.Uuid
+  closedAt       DateTime?      @map("closed_at") @db.Timestamptz(6)
+  cancelledAt    DateTime?      @map("cancelled_at") @db.Timestamptz(6)
+  cancelledBy    String?        @map("cancelled_by") @db.Uuid
+  cancelReason   String?        @map("cancel_reason")
+  fromLocation   Location       @relation("TransferFrom", fields: [fromLocationId], references: [id])
+  toLocation     Location       @relation("TransferTo", fields: [toLocationId], references: [id])
+  creator        User           @relation("TransferCreator", fields: [createdBy], references: [id])
+  lines          TransferLine[]
+
+  @@index([status, createdAt])
+  @@index([fromLocationId, status])
+  @@index([toLocationId, status])
+  @@map("transfers")
+  @@schema("core")
+}
+
+model TransferLine {
+  id             String         @id @db.Uuid
+  transferId     String         @map("transfer_id") @db.Uuid
+  lineNo         Int            @map("line_no")
+  batchId        String         @map("batch_id") @db.Uuid
+  skuId          String         @map("sku_id") @db.Uuid
+  /// lượng yêu cầu (phiếu tạm)
+  requestedG     BigInt         @default(0) @map("requested_g")
+  requestedUnits Int            @default(0) @map("requested_units")
+  /// lượng xuất (cân lúc xuất — chuyển sang đang vận chuyển)
+  shippedG       BigInt?        @map("shipped_g")
+  shippedUnits   Int?           @map("shipped_units")
+  /// lượng nhận (cân lại lúc nhận)
+  receivedG      BigInt?        @map("received_g")
+  receivedUnits  Int?           @map("received_units")
+  /// lý do chênh lệch xuất − nhận (bắt buộc khi lệch vượt ngưỡng — dịch vụ kiểm)
+  varianceReason String?        @map("variance_reason")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  transfer       Transfer       @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  batch          InventoryBatch @relation(fields: [batchId], references: [id])
+  sku            Sku            @relation(fields: [skuId], references: [id])
+
+  @@unique([transferId, lineNo])
+  @@unique([transferId, batchId])
+  @@index([batchId])
+  @@map("transfer_lines")
+  @@schema("core")
+}
+
+/// Phiếu kiểm kê một vị trí (§5.7, §21.3.3): đếm mù, lệch so tồn sổ chụp lúc bắt đầu, phân loại hao hụt, duyệt theo hạn mức.
+model Stocktake {
+  id            String          @id @db.Uuid
+  /// KK{yyMMdd}-{số}
+  code          String          @unique
+  locationId    String          @map("location_id") @db.Uuid
+  status        DocumentStatus  @default(DRAFT)
+  /// đếm mù: người đếm không thấy tồn sổ
+  blind         Boolean         @default(true)
+  note          String?
+  /// tổng giá trị lệch (đồng, có dấu) và tỷ lệ lệch (basis point) — tính lúc gửi duyệt / hoàn thành
+  varianceValue BigInt?         @map("variance_value")
+  varianceBp    Int?            @map("variance_bp")
+  version       Int             @default(0)
+  createdBy     String          @map("created_by") @db.Uuid
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  submittedAt   DateTime?       @map("submitted_at") @db.Timestamptz(6)
+  approvedBy    String?         @map("approved_by") @db.Uuid
+  approvedAt    DateTime?       @map("approved_at") @db.Timestamptz(6)
+  completedAt   DateTime?       @map("completed_at") @db.Timestamptz(6)
+  completedBy   String?         @map("completed_by") @db.Uuid
+  cancelledAt   DateTime?       @map("cancelled_at") @db.Timestamptz(6)
+  cancelledBy   String?         @map("cancelled_by") @db.Uuid
+  cancelReason  String?         @map("cancel_reason")
+  location      Location        @relation(fields: [locationId], references: [id])
+  creator       User            @relation("StocktakeCreator", fields: [createdBy], references: [id])
+  lines         StocktakeLine[]
+  spoilages     SpoilageLog[]
+
+  @@index([status, createdAt])
+  @@index([locationId, status])
+  @@map("stocktakes")
+  @@schema("core")
+}
+
+model StocktakeLine {
+  id            String         @id @db.Uuid
+  stocktakeId   String         @map("stocktake_id") @db.Uuid
+  batchId       String         @map("batch_id") @db.Uuid
+  skuId         String         @map("sku_id") @db.Uuid
+  /// tồn sổ chụp lúc bắt đầu kiểm
+  bookG         BigInt         @default(0) @map("book_g")
+  bookUnits     Int            @default(0) @map("book_units")
+  /// số đếm (NULL = chưa kiểm)
+  countedG      BigInt?        @map("counted_g")
+  countedUnits  Int?           @map("counted_units")
+  /// "hủy ngay" khi đang kiểm (T30) — đi phiếu hủy liên kết, KHÔNG tính vào hao hụt
+  spoiledG      BigInt         @default(0) @map("spoiled_g")
+  spoiledUnits  Int            @default(0) @map("spoiled_units")
+  /// lệch = đếm − (sổ − hủy ngay); giá trị lệch theo giá vốn lô; trong định mức hao hụt hay không
+  varianceG     BigInt?        @map("variance_g")
+  varianceUnits Int?           @map("variance_units")
+  varianceValue BigInt?        @map("variance_value")
+  withinNorm    Boolean?       @map("within_norm")
+  /// giải trình lệch ngoài định mức (T21)
+  explanation   String?
+  countedBy     String?        @map("counted_by") @db.Uuid
+  countedAt     DateTime?      @map("counted_at") @db.Timestamptz(6)
+  stocktake     Stocktake      @relation(fields: [stocktakeId], references: [id], onDelete: Cascade)
+  batch         InventoryBatch @relation(fields: [batchId], references: [id])
+  sku           Sku            @relation(fields: [skuId], references: [id])
+
+  @@unique([stocktakeId, batchId])
+  @@index([batchId])
+  @@map("stocktake_lines")
+  @@schema("core")
+}
+
+/// Phiếu hủy hàng (§5.9): ảnh chụp trực tiếp, người duyệt ≠ người tạo, vượt hạn mức ⇒ Master duyệt (T22). Có thể sinh từ
+/// "hủy ngay" khi kiểm kê (stocktake_id — T30).
+model SpoilageLog {
+  id           String         @id @db.Uuid
+  /// HH{yyMMdd}-{số}
+  code         String         @unique
+  locationId   String         @map("location_id") @db.Uuid
+  stocktakeId  String?        @map("stocktake_id") @db.Uuid
+  status       DocumentStatus @default(DRAFT)
+  reasonCode   String         @map("reason_code")
+  note         String?
+  /// tổng giá trị hủy theo giá vốn (đồng) — tính lúc gửi duyệt
+  totalValue   BigInt?        @map("total_value")
+  version      Int            @default(0)
+  createdBy    String         @map("created_by") @db.Uuid
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  submittedAt  DateTime?      @map("submitted_at") @db.Timestamptz(6)
+  approvedBy   String?        @map("approved_by") @db.Uuid
+  approvedAt   DateTime?      @map("approved_at") @db.Timestamptz(6)
+  completedAt  DateTime?      @map("completed_at") @db.Timestamptz(6)
+  completedBy  String?        @map("completed_by") @db.Uuid
+  cancelledAt  DateTime?      @map("cancelled_at") @db.Timestamptz(6)
+  cancelledBy  String?        @map("cancelled_by") @db.Uuid
+  cancelReason String?        @map("cancel_reason")
+  location     Location       @relation(fields: [locationId], references: [id])
+  stocktake    Stocktake?     @relation(fields: [stocktakeId], references: [id])
+  creator      User           @relation("SpoilageCreator", fields: [createdBy], references: [id])
+  lines        SpoilageLine[]
+
+  @@index([status, createdAt])
+  @@index([locationId, status])
+  @@index([stocktakeId])
+  @@map("spoilage_logs")
+  @@schema("core")
+}
+
+model SpoilageLine {
+  id          String         @id @db.Uuid
+  spoilageId  String         @map("spoilage_id") @db.Uuid
+  batchId     String         @map("batch_id") @db.Uuid
+  skuId       String         @map("sku_id") @db.Uuid
+  qtyG        BigInt         @default(0) @map("qty_g")
+  qtyUnits    Int            @default(0) @map("qty_units")
+  valueAmount BigInt?        @map("value_amount")
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  spoilage    SpoilageLog    @relation(fields: [spoilageId], references: [id], onDelete: Cascade)
+  batch       InventoryBatch @relation(fields: [batchId], references: [id])
+  sku         Sku            @relation(fields: [skuId], references: [id])
+
+  @@unique([spoilageId, batchId])
+  @@index([batchId])
+  @@map("spoilage_lines")
+  @@schema("core")
+}
+
+/// Xuất dùng nội bộ (§21.3.4): làm mẫu thử, trưng bày, bồi dưỡng… — duyệt như hủy hàng.
+model InternalUseLog {
+  id           String            @id @db.Uuid
+  /// XD{yyMMdd}-{số}
+  code         String            @unique
+  locationId   String            @map("location_id") @db.Uuid
+  status       DocumentStatus    @default(DRAFT)
+  purpose      String
+  note         String?
+  totalValue   BigInt?           @map("total_value")
+  version      Int               @default(0)
+  createdBy    String            @map("created_by") @db.Uuid
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  submittedAt  DateTime?         @map("submitted_at") @db.Timestamptz(6)
+  approvedBy   String?           @map("approved_by") @db.Uuid
+  approvedAt   DateTime?         @map("approved_at") @db.Timestamptz(6)
+  completedAt  DateTime?         @map("completed_at") @db.Timestamptz(6)
+  completedBy  String?           @map("completed_by") @db.Uuid
+  cancelledAt  DateTime?         @map("cancelled_at") @db.Timestamptz(6)
+  cancelledBy  String?           @map("cancelled_by") @db.Uuid
+  cancelReason String?           @map("cancel_reason")
+  location     Location          @relation(fields: [locationId], references: [id])
+  creator      User              @relation("InternalUseCreator", fields: [createdBy], references: [id])
+  lines        InternalUseLine[]
+
+  @@index([status, createdAt])
+  @@index([locationId, status])
+  @@map("internal_use_logs")
+  @@schema("core")
+}
+
+model InternalUseLine {
+  id            String         @id @db.Uuid
+  internalUseId String         @map("internal_use_id") @db.Uuid
+  batchId       String         @map("batch_id") @db.Uuid
+  skuId         String         @map("sku_id") @db.Uuid
+  qtyG          BigInt         @default(0) @map("qty_g")
+  qtyUnits      Int            @default(0) @map("qty_units")
+  valueAmount   BigInt?        @map("value_amount")
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  internalUse   InternalUseLog @relation(fields: [internalUseId], references: [id], onDelete: Cascade)
+  batch         InventoryBatch @relation(fields: [batchId], references: [id])
+  sku           Sku            @relation(fields: [skuId], references: [id])
+
+  @@unique([internalUseId, batchId])
+  @@index([batchId])
+  @@map("internal_use_lines")
+  @@schema("core")
 }

@@ -77,6 +77,7 @@ describe('0001_foundation', () => {
       'prisma/0011_barcode_rule_order',
       'prisma/0012_purchasing_ledger',
       'prisma/0013_warehouse_devices',
+      'prisma/0014_stock_documents',
     ]);
     await expect(
       applySqlMigrations({ url: ownerUrl, dir: SQL_DIR, prismaDir: PRISMA_DIR, env: passwords, log: () => undefined }),

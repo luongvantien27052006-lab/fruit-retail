@@ -473,6 +473,16 @@ export abstract class StockLogsBase {
       this.tx,
       r.lines.map((l) => l.batchId),
     );
+    // khe tranh chấp: một lượt đếm commit trong lúc ta chờ khóa lô → counted_at ≥ now() của ta, nên phát sinh của ta
+    // (created_at = now() lúc bắt đầu giao dịch) sẽ trông như "trước lúc đếm" và lọt kiểm tra đếm lại → bắt thử lại
+    const raced = await this.tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM core.stocktake_lines l
+        JOIN core.stocktakes s ON s.id = l.stocktake_id
+       WHERE s.location_id = ${r.locationId}::uuid AND s.status IN ('DRAFT', 'PENDING_APPROVAL')
+         AND s.id IS DISTINCT FROM ${r.stocktake?.id ?? null}::uuid
+         AND l.batch_id = ANY(${r.lines.map((l) => l.batchId)}::uuid[]) AND l.counted_at >= now()`;
+    if (raced[0]?.n)
+      throw new AppError('VERSION_CONFLICT', 'Lô vừa được đếm kiểm kê trong lúc duyệt — vui lòng duyệt lại');
     const bal = await this.tx.stockBalance.findMany({
       where: { locationId: r.locationId, batchId: { in: r.lines.map((l) => l.batchId) } },
       select: { batchId: true, onHandG: true, onHandUnits: true },

@@ -810,6 +810,30 @@ export class ReceiptsService {
       SELECT id::text, invoice_amount FROM core.inventory_batches WHERE id = ANY(${batchIds}::uuid[]) ORDER BY id FOR UPDATE`;
     const priced = locked.filter((x) => x.invoice_amount != null).map((x) => x.id);
     await assertNotInTransit(this.tx, priced, 'đảo chi phí');
+    // chi phí đã hoàn khi trả nhà cung cấp không được vượt chi phí nhập còn lại của lô sau khi đảo (kiểm như lúc trả)
+    const refunded = await this.tx.supplierReturnLine.groupBy({
+      by: ['batchId'],
+      where: { batchId: { in: batchIds }, supplierReturn: { status: 'COMPLETED' } },
+      _sum: { refundLandedAmount: true },
+    });
+    const extra = new Map(
+      (
+        await this.tx.inventoryBatch.findMany({
+          where: { id: { in: batchIds } },
+          select: { id: true, code: true, landedExtraAmount: true },
+        })
+      ).map((x) => [x.id, x]),
+    );
+    for (const a of orig.allocations) {
+      const got = refunded.find((x) => x.batchId === a.batchId)?._sum.refundLandedAmount ?? 0n;
+      const b = extra.get(a.batchId);
+      if (b && got > b.landedExtraAmount - a.amount)
+        throw new AppError(
+          'INVALID_STATE_TRANSITION',
+          `Lô ${b.code} đã được nhà cung cấp hoàn chi phí nhập nhiều hơn phần còn lại sau khi đảo — xử lý phiếu trả trước`,
+          { batch: b.code },
+        );
+    }
     const sold =
       priced.length > 0 &&
       (await this.tx.stockMovement.count({

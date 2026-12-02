@@ -287,4 +287,50 @@ describe('Sửa giá trị lô đã bán / đảo chi phí nhập (CP06 lát 6)'
       )[0],
     ).toEqual({ v: 0 });
   });
+  it('lô chờ giá đã bán một phần rồi mới nhập giá ⇒ giá trị phần đã bán vào giá vốn, phần còn tồn đúng', async () => {
+    const r = await e.master.post('/admin/receipts', {
+      supplier_id: supplierId,
+      location_id: whLoc,
+      lines: [{ sku_id: grape, containers: 1, container_tare_g: 0, gross_g: 10000 }],
+    });
+    expect(r.status).toBe(201);
+    const done = await e.master.post(`/admin/receipts/${r.body.id as string}/complete`, { version: r.body.version });
+    expect(done.status).toBe(200);
+    const batch = (done.body as Body).lines[0]?.batch?.id as string;
+    await e.db.q(
+      `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, cost_amount,
+         source_type, source_id, created_by)
+       VALUES ($1, current_date, $2, $3, $4, 'SALE_WHOLESALE', -4000, NULL, 'test', $5, $6)`,
+      [randomUUID(), whLoc, batch, grape, randomUUID(), e.masterId],
+    );
+    const set = await e.master.post(`/admin/batches/${batch}/cost`, {
+      version: await version(batch),
+      invoice_amount: 300000,
+    });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect(await tail(batch, 2)).toEqual([
+      { t: 'COST_ADJUST', loc: whLoc, cost: 180000 },
+      { t: 'COST_EXPENSE', loc: whLoc, cost: 120000 },
+    ]);
+    await valuesExact(batch);
+  });
+
+  it('đảo chi phí khi nhà cung cấp đã hoàn phần chi phí lớn hơn phần còn lại ⇒ chặn', async () => {
+    const { receipt, batch } = await received(10000, 10000, 20000);
+    const ret = await e.master.post('/admin/supplier-returns', {
+      supplier_id: supplierId,
+      location_id: whLoc,
+      reason: 'Hàng dập',
+      lines: [{ batch_id: batch, qty_g: 5000, refund_landed_amount: 15000 }],
+    });
+    expect(ret.status).toBe(201);
+    const c = await e.master.post(`/admin/supplier-returns/${ret.body.id as string}/complete`, {
+      version: ret.body.version,
+    });
+    expect(c.status, JSON.stringify(c.body)).toBe(200);
+    expect(err(await reverse(stepped, receipt, receipt.costs[0]?.id as string))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+  });
 });

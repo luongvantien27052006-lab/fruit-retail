@@ -177,7 +177,7 @@ export class BatchesService {
         reversalOfId: null,
         qtyG: { gte: 0 },
         qtyUnits: { gte: 0 },
-        NOT: { movementType: 'COST_ADJUST' },
+        NOT: { movementType: { in: ['COST_ADJUST', 'COST_EXPENSE'] } },
       },
       orderBy: { createdAt: 'asc' },
       select: { locationId: true },
@@ -223,7 +223,7 @@ export class BatchesService {
       // §5.4: sửa giá lô đã có bán ⇒ Master + xác thực lại + lý do
       sold =
         (await this.tx.stockMovement.count({
-          where: { batchId: id, NOT: { movementType: { in: ['PURCHASE_IN', 'COST_ADJUST'] } } },
+          where: { batchId: id, NOT: { movementType: { in: ['PURCHASE_IN', 'COST_ADJUST', 'COST_EXPENSE'] } } },
         })) > 0;
       if (!b.reason) throw new AppError('INVALID_REQUEST', 'Sửa giá nhập đã có cần ghi lý do', { field: 'reason' });
       if (sold) {

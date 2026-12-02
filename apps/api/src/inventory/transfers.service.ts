@@ -10,7 +10,7 @@ import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
 import type { Prisma } from '../generated/prisma/client';
 import { nextCodes, vnDay } from '../common/stock-db';
-import { lockBatches, type MovementInput, pickFefo, postMovements, usableFor } from './stock-ledger';
+import { lockBatches, type MovementInput, postMovements, suggestFefo, usableFor } from './stock-ledger';
 
 export interface TransferLineInput {
   sku_id: string;
@@ -189,8 +189,7 @@ export class TransfersService {
       throw invalid('Nơi xuất hoặc nơi nhận phải thuộc phạm vi của bạn', { field: 'from_location_id' });
     if ((b.lines?.length ?? 0) > MAX_LINES) throw invalid(`Một phiếu điều chuyển tối đa ${MAX_LINES} dòng`);
     const id = uuidv7();
-    // mã cấp sau khi kiểm xong nơi; dòng thêm sau (chọn lô có thể khóa lô) ⇒ bộ đếm 'CK' lấy TRƯỚC khóa lô: an toàn vì phiếu
-    // mới chưa ai giữ và chỉ khóa lô sau đó — không có luồng nào giữ lô rồi mới chờ bộ đếm 'CK'
+    // phiếu tạm KHÔNG khóa lô (chỉ gợi ý — bước xuất khóa và kiểm lại) ⇒ giữ bộ đếm 'CK' không vướng thứ tự khóa lô
     const [code] = await nextCodes(this.tx, 'CK', 1);
     await this.tx.transfer.create({
       data: {
@@ -392,7 +391,6 @@ export class TransfersService {
     const r = await this.lockState(id, version, 'IN_TRANSIT');
     if (!(await this.has('transfer:receive', r.toLocation)))
       throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền nhận hàng ở nơi nhận');
-    const transit = await this.transitOf(r.toLocation);
     const byId = new Map(lines.map((x) => [x.line_id, x]));
     if (byId.size !== lines.length) throw invalid('Mỗi dòng chỉ ghi một lần', { field: 'lines' });
     for (const x of lines)
@@ -401,6 +399,16 @@ export class TransfersService {
     await lockBatches(
       this.tx,
       r.lines.map((l) => l.batchId),
+    );
+    // phát sinh vào vị trí đang vận chuyển lúc xuất (mỗi dòng có lượng xuất đúng một): nơi trừ + giá trị gốc — KHÔNG tính
+    // lại theo giá lô hiện tại (lô chờ giá được nhập giá / sửa giá khi đang vận chuyển ⇒ vị trí đó vẫn về 0 cả giá trị)
+    const shippedIn = new Map(
+      (
+        await this.tx.stockMovement.findMany({
+          where: { sourceType: 'transfer', sourceId: id, movementType: 'TRANSFER_IN', reversalOfId: null },
+          select: { sourceLineId: true, locationId: true, costAmount: true },
+        })
+      ).map((m) => [m.sourceLineId, m]),
     );
     const ms: MovementInput[] = [];
     const flagged: string[] = [];
@@ -429,8 +437,15 @@ export class TransfersService {
         where: { id: l.id },
         data: { receivedG: d.g, receivedUnits: d.u, varianceReason: reason },
       });
-      const vShip = valueOf(l.batch, l.sku.saleUnitType, sg, su);
-      const vRecv = vShip == null ? null : valueOf(l.batch, l.sku.saleUnitType, d.g, d.u);
+      const sent = shippedIn.get(l.id);
+      if (!sent)
+        throw new AppError('INVALID_STATE_TRANSITION', `Dòng ${l.lineNo} không có phát sinh xuất — liên hệ quản trị`, {
+          line_id: l.id,
+        });
+      const transit = sent.locationId;
+      const vShip = sent.costAmount;
+      const [num, den] = d.primary === 'u' ? [BigInt(d.u), BigInt(su)] : [d.g, sg];
+      const vRecv = vShip == null ? null : den === 0n ? vShip : roundDiv(vShip * num, den);
       const common = {
         batchId: l.batchId,
         skuId: l.skuId,
@@ -567,7 +582,7 @@ export class TransfersService {
 
   // ───────────────────────────── nội bộ ─────────────────────────────
 
-  /** thêm dòng: chỉ định lô ⇒ một dòng; không ⇒ chọn lô theo hạn dùng tại nơi xuất (khóa lô — chỉ để gợi ý đúng tồn) */
+  /** thêm dòng: chỉ định lô ⇒ một dòng; không ⇒ GỢI Ý lô theo hạn dùng tại nơi xuất (chỉ đọc, không khóa lô) */
   private async insertLines(id: string, fromId: string, l: TransferLineInput) {
     const sku = await this.tx.sku.findUnique({ where: { id: l.sku_id }, select: { id: true, saleUnitType: true } });
     if (!sku) throw invalid('Không tìm thấy mặt hàng', { field: 'sku_id' });
@@ -588,7 +603,7 @@ export class TransfersService {
         throw invalid('Không tìm thấy lô của mặt hàng ở nơi xuất', { field: 'batch_id' });
       parts = [{ batchId: l.batch_id, g: d.g, u: d.u }];
     } else {
-      const picks = await pickFefo(this.tx, {
+      const picks = await suggestFefo(this.tx, {
         locationId: fromId,
         skuId: sku.id,
         qtyG: d.g,
@@ -596,6 +611,16 @@ export class TransfersService {
         purpose: 'TRANSFER',
       });
       parts = picks.map((x) => ({ batchId: x.batchId, g: x.qtyG, u: x.qtyUnits }));
+    }
+    if (sku.saleUnitType === 'PIECE_BY_WEIGHT' && parts.some((x) => x.u === 0)) {
+      const bal = await this.balances(
+        fromId,
+        parts.map((x) => x.batchId),
+      );
+      if (parts.some((x) => x.u === 0 && (bal.get(x.batchId)?.u ?? 0) > 0))
+        throw invalid('Hàng cân theo quả: lô còn số quả ở nơi xuất — ghi cả số quả cần chuyển', {
+          field: 'requested_units',
+        });
     }
     const existing = await this.tx.transferLine.findMany({
       where: { transferId: id },
@@ -620,28 +645,19 @@ export class TransfersService {
     }
   }
 
-  /** vị trí "đang vận chuyển" của nơi nhận (cửa hàng / kho) — chưa có ⇒ tạo (một vị trí mỗi nơi — chỉ mục 0009) */
+  /** vị trí "đang vận chuyển" của nơi nhận — trigger 0010 tạo cùng cửa hàng / kho và chặn lưu trữ / xóa / đổi loại */
   private async transitOf(to: Loc): Promise<string> {
-    const owner = to.storeId ?? to.warehouseId;
-    const find = () =>
-      this.tx.location.findFirst({
-        where: {
-          type: 'IN_TRANSIT',
-          archivedAt: null,
-          ...(to.storeId ? { storeId: to.storeId } : { warehouseId: to.warehouseId }),
-        },
-        select: { id: true },
-      });
-    const hit = await find();
-    if (hit) return hit.id;
-    await this.tx.$executeRaw`
-      INSERT INTO core.locations (id, store_id, warehouse_id, type, code, name)
-      VALUES (${uuidv7()}::uuid, ${to.storeId}::uuid, ${to.warehouseId}::uuid, 'IN_TRANSIT', 'IN_TRANSIT', 'Đang vận chuyển')
-      ON CONFLICT DO NOTHING`;
-    const made = await find();
-    if (!made)
-      throw new AppError('INVALID_STATE_TRANSITION', 'Không tạo được vị trí "đang vận chuyển" của nơi nhận', { owner });
-    return made.id;
+    const hit = await this.tx.location.findFirst({
+      where: {
+        type: 'IN_TRANSIT',
+        archivedAt: null,
+        ...(to.storeId ? { storeId: to.storeId } : { warehouseId: to.warehouseId }),
+      },
+      select: { id: true },
+    });
+    if (!hit)
+      throw new AppError('INVALID_STATE_TRANSITION', 'Nơi nhận thiếu vị trí "đang vận chuyển" — liên hệ quản trị');
+    return hit.id;
   }
 
   private async balances(locationId: string, batchIds: string[]) {

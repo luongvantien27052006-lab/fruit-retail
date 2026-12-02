@@ -353,6 +353,23 @@ export async function pickFefoMany(
   return out;
 }
 
+/**
+ * GỢI Ý lô FEFO (chỉ đọc, KHÔNG khóa, không cho âm) — cho phiếu tạm (điều chuyển, đơn sỉ…): bước ghi sổ sau đó tự khóa và
+ * kiểm lại tồn. Không giữ khóa lô ⇒ không thể kẹt khóa với luồng xuất / bán đang chạy.
+ */
+export async function suggestFefo(db: LedgerDb, r: FefoRequest, day = vnDay()): Promise<BatchPick[]> {
+  const p = await prepare(db, { ...r, allowShortfall: false }, day);
+  const rows = p.ids.length ? await balances(db, r.locationId, r.skuId, { batchIds: p.ids, positiveOnly: true }) : [];
+  const usable = fefoOrder(
+    rows.filter((c) => usableFor(c, r.purpose, day)),
+    r.ripenessStage,
+  );
+  const picks = allocate(usable, r.qtyG, r.qtyUnits, p.mode, null);
+  if (!picks || !picks.length)
+    throw new AppError('STOCK_INSUFFICIENT', 'Không đủ hàng dùng được tại vị trí này', { sku: r.skuId });
+  return picks;
+}
+
 /** Chọn lô FEFO cho một dòng (một mặt hàng). Chứng từ nhiều dòng PHẢI dùng `pickFefoMany` (một lần khóa). */
 export async function pickFefo(db: LedgerDb, r: FefoRequest, day = vnDay()): Promise<BatchPick[]> {
   return (await pickFefoMany(db, [r], day))[0] as BatchPick[];
@@ -449,8 +466,13 @@ export async function postMovements(db: LedgerDb, ms: MovementInput[], day = vnD
     ms.map((m) => m.batchId),
   );
   const withId = ms.map((m) => ({ m, id: uuidv7() }));
+  // cùng (vị trí, lô): dòng tăng chèn TRƯỚC dòng giảm — số dư kho tổng không âm tạm giữa hai dòng (trigger chặn từng dòng)
+  const sign = (x: MovementInput) => (x.qtyG > 0n || x.qtyUnits > 0 ? 0 : 1);
   const ordered = [...withId].sort(
-    (a, b) => cmp(norm(a.m.locationId), norm(b.m.locationId)) || cmp(norm(a.m.batchId), norm(b.m.batchId)),
+    (a, b) =>
+      cmp(norm(a.m.locationId), norm(b.m.locationId)) ||
+      cmp(norm(a.m.batchId), norm(b.m.batchId)) ||
+      sign(a.m) - sign(b.m),
   );
   for (const { m, id } of ordered)
     await stockWrite(() =>

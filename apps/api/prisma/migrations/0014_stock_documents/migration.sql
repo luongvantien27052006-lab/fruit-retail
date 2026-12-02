@@ -330,6 +330,7 @@ ALTER TABLE core.transfers
     -- hủy được từ phiếu tạm / đang soạn / đang vận chuyển / đã nhận (Master — transfer.json) ⇒ có thể đã có mốc xuất, nhận
     OR (status = 'CANCELLED' AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL AND closed_at IS NULL
        AND (received_at IS NULL OR shipped_at IS NOT NULL) AND (received_at IS NULL) = (received_by IS NULL)
+       AND (shipped_at IS NULL) = (shipped_by IS NULL)
        AND cancel_reason IS NOT NULL AND length(btrim(cancel_reason)) BETWEEN 3 AND 500));
 ALTER TABLE core.transfer_lines
   ADD CONSTRAINT transfer_lines_line_no CHECK (line_no BETWEEN 1 AND 500),

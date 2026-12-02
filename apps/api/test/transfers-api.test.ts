@@ -320,4 +320,66 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     // sổ kho: tổng phát sinh = số dư ở mọi (vị trí, lô)
     expect(await e.db.q(`SELECT * FROM core.stock_reconcile()`)).toEqual([]);
   });
+  it('về kho tổng (vị trí đang vận chuyển của kho tự tạo): nhận thừa không âm tạm; hủy phiếu đã nhận đảo đúng thứ tự', async () => {
+    const shelfEarly = await bal(shelf, early);
+    const whEarly = await bal(whLoc, early);
+    const c = await e.master.post('/admin/transfers', {
+      from_location_id: shelf,
+      to_location_id: whLoc,
+      lines: [{ sku_id: grape, batch_id: early, requested_g: 1000 }],
+    });
+    expect(c.status).toBe(201);
+    const s = await pickAndShip(c.body as Tr);
+    const line = s.lines[0] as Line;
+    const r = await e.master.post(`/admin/transfers/${s.id}/receive`, {
+      version: s.version,
+      lines: [{ line_id: line.id, received_g: 1100, variance_reason: 'Cân ở cửa hàng thiếu' }],
+    });
+    expect(r.status).toBe(200);
+    const whTransit = (
+      await e.db.q(
+        `SELECT l.id FROM core.locations l JOIN core.locations w ON w.warehouse_id = l.warehouse_id
+          WHERE w.id = $1 AND l.type = 'IN_TRANSIT'`,
+        [whLoc],
+      )
+    )[0]?.['id'] as string;
+    expect(await bal(whTransit, early)).toBe(0);
+    expect(await bal(whLoc, early)).toBe(whEarly + 1100);
+    expect(await bal(shelf, early)).toBe(shelfEarly - 1000);
+    const x = await e.master.post(`/admin/transfers/${s.id}/cancel`, { version: r.body.version, reason: 'Trả nhầm' });
+    expect(x.status).toBe(200);
+    expect([await bal(whLoc, early), await bal(whTransit, early), await bal(shelf, early)]).toEqual([
+      whEarly,
+      0,
+      shelfEarly,
+    ]);
+  });
+
+  it('giá lô đổi khi đang vận chuyển: giá trị nhận lấy theo lúc xuất — vị trí đang vận chuyển về 0 cả giá trị', async () => {
+    const s = await pickAndShip(await request(1000));
+    const batchId = (s.lines[0] as Line).batch.id;
+    // sửa giá lô (như /admin/batches/{id}/cost: giá + điều chỉnh giá vốn cùng một giao dịch) — id đều là uuid tự sinh
+    await e.db.q(`BEGIN;
+      UPDATE core.inventory_batches SET invoice_amount = invoice_amount * 2 WHERE id = '${batchId}';
+      INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, qty_units,
+        cost_amount, source_type, source_id, reason_code, created_by)
+      VALUES ('${randomUUID()}', current_date, '${whLoc}', '${batchId}', '${grape}', 'COST_ADJUST', 0, 0, 300000,
+        'batch_cost', '${randomUUID()}', 'COST_CORRECTED', '${e.masterId}');
+      COMMIT;`);
+    const r = await sm.post(`/admin/transfers/${s.id}/receive`, {
+      version: s.version,
+      lines: s.lines.map((l) => ({ line_id: l.id, received_g: 950, variance_reason: 'Hao khi vận chuyển' })),
+    });
+    expect(r.status).toBe(200);
+    const v = await e.db.q(
+      `SELECT sum(cost_amount)::int AS v FROM core.stock_movements WHERE source_id = $1 AND location_id = $2`,
+      [s.id, await transitLoc()],
+    );
+    expect(v[0]?.['v']).toBe(0);
+    const recv = await e.db.q(
+      `SELECT cost_amount::int AS v FROM core.stock_movements WHERE source_id = $1 AND location_id = $2`,
+      [s.id, shelf],
+    );
+    expect(recv).toEqual([{ v: 28500 }]); // 30.000đ/kg × 0,95 kg — giá lúc xuất, không phải giá mới
+  });
 });

@@ -341,7 +341,11 @@ Trừ kho (CP06 lát 2 — `src/inventory/stock-ledger.ts`): MỌI ghi phát sin
 transaction khóa **hợp tất cả các lô** nó cần trong MỘT lần, id tăng dần (chứng từ nhiều dòng dùng `pickFefoMany` — gọi
 `pickFefo` từng dòng theo thứ tự dòng ⇒ đơn A→B gặp đơn B→A kẹt khóa, review lát 2); `postMovements` tự khóa lại (không chờ
 nếu đã giữ). Không khóa thêm lô có id nhỏ hơn sau khi đã giữ lô khác — lô khác chứng từ sẽ ghi (điều chỉnh tăng kiểm kê,
-chênh lệch nhận điều chuyển) truyền vào `extraLockIds` của `pickFefoMany` để khóa cùng lượt.
+chênh lệch nhận điều chuyển) truyền vào `extraLockIds` của `pickFefoMany` để khóa cùng lượt. Cùng (vị trí, lô), `postMovements`
+chèn dòng tăng trước dòng giảm (số dư kho tổng — kể cả vị trí đang vận chuyển của kho — không âm tạm giữa hai dòng).
+Điều chuyển (CP06 lát 3): `transfers` (FOR UPDATE) → `inventory_batches` (một lượt, id tăng dần) → `stock_balances`.
+Phiếu tạm / thêm dòng **không khóa lô** (gợi ý lô chỉ đọc — `suggestFefo`); bước xuất khóa lô và kiểm lại tồn ⇒ bộ đếm 'CK'
+lấy lúc tạo phiếu không vướng thứ tự khóa lô.
 
 Danh mục & giá (CP04): `skus` (sku_id tăng dần; khóa dòng SKU cả khi chỉ đổi giá cửa hàng / giá đơn vị) → `sku_units` (id) →
 `stores` (`FOR SHARE`, id tăng dần — chặn lưu trữ cửa hàng song song) → `store_prices` (store_id, kể cả INSERT/DELETE) → INSERT `price_change_logs` (lát 3: ghi CUỐI transaction, sau mọi dòng giá của cả lô) (advisory `price:<khóa>`) — **không** ghi log

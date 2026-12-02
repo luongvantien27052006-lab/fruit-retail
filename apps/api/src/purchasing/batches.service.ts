@@ -1,3 +1,4 @@
+import { assertNotInTransit, postCostChange } from '../inventory/cost-posting';
 import { Inject, Injectable } from '@nestjs/common';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
@@ -233,6 +234,8 @@ export class BatchesService {
       }
       delta = amount - old;
     }
+    // giá trị lô có hàng đang vận chuyển không đổi được giữa chừng (nhận / hủy dùng giá trị lúc xuất)
+    await assertNotInTransit(this.tx, [id], 'nhập / sửa giá');
     await this.tx.inventoryBatch.update({
       where: { id },
       data: {
@@ -241,31 +244,33 @@ export class BatchesService {
         version: { increment: 1 },
       },
     });
-    if (delta !== 0n)
-      await this.tx.stockMovement.create({
-        data: {
-          id: uuidv7(),
-          businessDate: new Date(vnDay()),
-          locationId: locationId as string,
-          batchId: id,
-          skuId: batch.skuId,
-          movementType: 'COST_ADJUST',
-          qtyG: 0n,
-          qtyUnits: 0,
-          costAmount: delta,
-          sourceType: 'batch_cost',
-          sourceId: uuidv7(), // mỗi lần nhập / sửa giá là một nguồn riêng
-          reasonCode: old == null ? 'COST_ENTERED' : 'COST_CORRECTED',
-          createdBy: p.userId,
-        },
-      });
+    // tách phần chênh (CP05 §8): phần còn tồn chỉnh vào từng vị trí, phần đã bán / xuất vào giá vốn ngày ghi nhận
+    const split =
+      delta !== 0n
+        ? await postCostChange(this.tx, {
+            batchId: id,
+            delta,
+            expenseLocationId: locationId as string,
+            sourceType: 'batch_cost',
+            sourceId: uuidv7(), // mỗi lần nhập / sửa giá là một nguồn riêng
+            adjustReason: old == null ? 'COST_ENTERED' : 'COST_CORRECTED',
+            expenseReason: old == null ? 'COST_ENTERED_SOLD' : 'COST_CORRECTED_SOLD',
+            createdBy: p.userId,
+          })
+        : { adjusted: 0n, expensed: 0n };
     await this.ao.recordAudit({
       action: old == null ? 'batch.cost_enter' : 'batch.cost_correct',
       resourceType: 'inventory_batch',
       resourceId: id,
       reason: b.reason ?? undefined,
       before: { code: batch.code, status: batch.status, invoice_amount: old?.toString() ?? null },
-      after: { invoice_amount: amount.toString(), cost_adjust: delta.toString(), sold_before_change: sold },
+      after: {
+        invoice_amount: amount.toString(),
+        cost_adjust: delta.toString(),
+        on_stock: split.adjusted.toString(),
+        to_cost_of_sold: split.expensed.toString(),
+        sold_before_change: sold,
+      },
     });
     const after = await this.tx.inventoryBatch.findUniqueOrThrow({ where: { id }, include: BATCH_INCLUDE });
     return wire(after, p.permissions.has('purchase_price:read'));

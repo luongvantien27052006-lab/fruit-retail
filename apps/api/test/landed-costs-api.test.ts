@@ -184,7 +184,7 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
     expect(await moves(b2 as string)).toEqual([{ t: 'PURCHASE_IN', cost: null, src: 'goods_receipt' }]);
   });
 
-  it('chi phí đến muộn: phân bổ ngay, COST_ADJUST cho lô có giá, lô chờ giá chỉ cộng chi phí; phiếu có chi phí muộn không hủy được', async () => {
+  it('chi phí đến muộn: phân bổ ngay, COST_ADJUST cho lô có giá, lô chờ giá chỉ cộng chi phí; phiếu có chi phí muộn hủy được (đảo cả chi phí muộn)', async () => {
     const r = await receipt([line(6000, { invoice_price_per_kg: 30000 }), line(4000)]);
     const d = (await complete(r)).body as Body;
     const [b1, b2] = d.lines.map((l) => l.batch?.id as string);
@@ -197,11 +197,6 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
       { t: 'COST_ADJUST', cost: 30000, src: 'landed_cost_entry' },
     ]);
     expect(await moves(b2 as string)).toEqual([{ t: 'PURCHASE_IN', cost: null, src: 'goods_receipt' }]);
-    const c = await e.master.post(`/admin/receipts/${d.id}/cancel`, {
-      version: (late.body as Body).version,
-      reason: 'Nhập nhầm',
-    });
-    expect(err(c)).toEqual([422, 'DOCUMENT_HAS_DOWNSTREAM']);
     // nhập giá lô chờ giá ⇒ ghi một lần cả tiền hàng + chi phí đã phân bổ
     const list = await e.master.get('/admin/batches?status=PENDING_COST&limit=200');
     expect(list.status).toBe(200);
@@ -213,6 +208,21 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
     expect(schemaErrors('Batch', set.body)).toEqual([]);
     expect(await batchRow(b2 as string)).toEqual({ invoice: 100000, landed: 20000, status: 'ACTIVE' });
     expect((await moves(b2 as string)).at(-1)).toEqual({ t: 'COST_ADJUST', cost: 120000, src: 'batch_cost' });
+    // chưa xuất tiếp ⇒ hủy được: đảo nhập kho + chi phí đến muộn + nhập giá — giá trị sổ của cả hai lô về 0
+    const c = await e.master.post(`/admin/receipts/${d.id}/cancel`, {
+      version: (late.body as Body).version,
+      reason: 'Nhập nhầm',
+    });
+    expect(c.status, JSON.stringify(c.body)).toBe(200);
+    for (const b of [b1, b2])
+      expect(
+        (
+          await e.db.q(
+            `SELECT COALESCE(sum(cost_amount), 0)::int AS v, COALESCE(sum(qty_g), 0)::int AS g FROM core.stock_movements WHERE batch_id = $1`,
+            [b],
+          )
+        )[0],
+      ).toEqual({ v: 0, g: 0 });
   });
 
   it('sửa giá lô đã xuất ⇒ Master + xác thực lại + lý do + nhật ký; lô chưa xuất sửa được không cần xác thực lại', async () => {
@@ -251,7 +261,11 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
       reason: 'Nhà cung cấp tính lại',
     });
     expect(ok.status).toBe(200);
-    expect((await moves(b)).slice(-1)).toEqual([{ t: 'COST_ADJUST', cost: 10000, src: 'batch_cost' }]);
+    // tách phần chênh: 9 kg còn tồn chỉnh vào tồn kho, 1 kg đã bán vào giá vốn ngày ghi nhận
+    expect((await moves(b)).slice(-2)).toEqual([
+      { t: 'COST_ADJUST', cost: 9000, src: 'batch_cost' },
+      { t: 'COST_EXPENSE', cost: 1000, src: 'batch_cost' },
+    ]);
     const audit = await e.db.q(
       `SELECT action, reason, after FROM audit.logs WHERE resource_id = $1 AND action LIKE 'batch.%' ORDER BY at, id`,
       [b],

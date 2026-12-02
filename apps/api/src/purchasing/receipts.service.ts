@@ -1,3 +1,4 @@
+import { assertNotInTransit, postCostChange } from '../inventory/cost-posting';
 import { Inject, Injectable } from '@nestjs/common';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
@@ -573,6 +574,9 @@ export class ReceiptsService {
           AND (EXISTS (SELECT 1 FROM core.stock_movements m
                         WHERE m.batch_id = b.id AND NOT (m.source_type = 'goods_receipt' AND m.source_id = ${id}::uuid)
                           AND m.source_type <> 'batch_cost'
+                          -- chi phí đến muộn / khoản đảo của chính phiếu này: đảo cùng phiếu (CP06 lát 6)
+                          AND NOT (m.source_type = 'landed_cost_entry' AND m.source_id IN
+                                   (SELECT e.id FROM core.landed_cost_entries e WHERE e.receipt_id = ${id}::uuid))
                           -- cặp phát sinh đã đảo (phiếu trả / chứng từ khác đã hủy) không còn là "xuất tiếp" (review cổng M1)
                           AND m.reversal_of_id IS NULL
                           AND NOT EXISTS (SELECT 1 FROM core.stock_movements r WHERE r.reversal_of_id = m.id))
@@ -595,6 +599,7 @@ export class ReceiptsService {
         OR: [
           { sourceType: 'goods_receipt', sourceId: id, movementType: 'PURCHASE_IN' },
           { sourceType: 'batch_cost', batchId: { in: batchIds } },
+          { sourceType: 'landed_cost_entry', sourceId: { in: before.costs.map((c) => c.id) } },
         ],
       },
       orderBy: [{ locationId: 'asc' }, { batchId: 'asc' }],
@@ -721,6 +726,11 @@ export class ReceiptsService {
       >`SELECT id::text, code, qty_in_g, invoice_amount FROM core.inventory_batches
          WHERE id = ANY(${batchIds}::uuid[]) ORDER BY id FOR UPDATE`;
       const byId = new Map(locked.map((x) => [x.id, x]));
+      await assertNotInTransit(
+        this.tx,
+        locked.filter((x) => x.invoice_amount != null).map((x) => x.id),
+        'ghi chi phí đến muộn',
+      );
       const targets: AllocTarget[] = batchLines.map((l) => {
         const bt = byId.get((l.batch as { id: string }).id);
         return {
@@ -742,28 +752,19 @@ export class ReceiptsService {
           data: { landedExtraAmount: { increment: amount }, version: { increment: 1 } },
         });
       await this.tx.landedCostEntry.update({ where: { id: entryId }, data: { allocatedAt: new Date() } });
-      const today = new Date(vnDay());
       for (const [batchId, amount] of rows.sort(([x], [y]) => (x < y ? -1 : 1))) {
-        const bt = byId.get(batchId);
-        if (bt?.invoice_amount == null) continue; // lô chờ giá: ghi khi nhập giá
-        const line = batchLines.find((l) => l.batch?.id === batchId);
-        await this.tx.stockMovement.create({
-          data: {
-            id: uuidv7(),
-            businessDate: today,
-            locationId: before.locationId,
-            batchId,
-            skuId: line?.skuId as string,
-            movementType: 'COST_ADJUST',
-            qtyG: 0n,
-            qtyUnits: 0,
-            costAmount: amount,
-            sourceType: 'landed_cost_entry',
-            sourceId: entryId,
-            sourceLineId: line?.id ?? null,
-            reasonCode: 'LATE_LANDED_COST',
-            createdBy: p.userId,
-          },
+        if (byId.get(batchId)?.invoice_amount == null) continue; // lô chờ giá: ghi khi nhập giá
+        // phần còn tồn vào từng vị trí đang giữ lô; phần đã bán / xuất vào giá vốn ngày ghi nhận (CP05 §8)
+        await postCostChange(this.tx, {
+          batchId,
+          delta: amount,
+          expenseLocationId: before.locationId,
+          sourceType: 'landed_cost_entry',
+          sourceId: entryId,
+          sourceLineId: batchLines.find((l) => l.batch?.id === batchId)?.id ?? null,
+          adjustReason: 'LATE_LANDED_COST',
+          expenseReason: 'LATE_LANDED_COST_SOLD',
+          createdBy: p.userId,
         });
       }
       late = rows.map(([batchId, amount]) => ({ code: byId.get(batchId)?.code ?? batchId, amount: amount.toString() }));
@@ -776,6 +777,98 @@ export class ReceiptsService {
       resourceType: 'goods_receipt',
       resourceId: id,
       after: { entry_id: entryId, type_code: type.code, amount: b.amount, method, allocations: late },
+    });
+    return this.wire(r);
+  }
+
+  /**
+   * Đảo một khoản chi phí đã phân bổ (ghi sai — CP05 §8): khoản đảo số tiền âm, phân bổ đúng −phần gốc của từng lô, trừ chi
+   * phí lô; giá trị sổ kho tách như sửa giá (phần còn tồn chỉnh vào vị trí, phần đã bán / xuất vào giá vốn ngày ghi nhận).
+   * Chỉ Master; lô đã có bán / xuất ⇒ cần xác thực lại (như sửa giá lô đã bán). Khóa: phiếu → các lô (id tăng dần).
+   */
+  async reverseCost(id: string, entryId: string, reason: string) {
+    const p = this.principal();
+    const before = await this.lockReceipt(id, 'purchase_price:write');
+    if (before.status !== 'COMPLETED')
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        'Chỉ đảo chi phí của phiếu đã hoàn thành (phiếu tạm thì xóa khoản)',
+        {
+          status: before.status,
+        },
+      );
+    const orig = await this.tx.landedCostEntry.findFirst({
+      where: { id: entryId, receiptId: id },
+      include: { allocations: true, reversedBy: { select: { id: true } } },
+    });
+    if (!orig) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy khoản chi phí');
+    if (orig.reversalOfId) throw new AppError('INVALID_STATE_TRANSITION', 'Không đảo một khoản đảo');
+    if (orig.reversedBy) throw new AppError('INVALID_STATE_TRANSITION', 'Khoản chi phí đã được đảo');
+    if (!orig.allocatedAt) throw new AppError('INVALID_STATE_TRANSITION', 'Khoản chưa phân bổ — không cần đảo');
+    const batchIds = [...new Set(orig.allocations.map((a) => a.batchId))].sort();
+    const locked = await this.tx.$queryRaw<{ id: string; invoice_amount: bigint | null }[]>`
+      SELECT id::text, invoice_amount FROM core.inventory_batches WHERE id = ANY(${batchIds}::uuid[]) ORDER BY id FOR UPDATE`;
+    const priced = locked.filter((x) => x.invoice_amount != null).map((x) => x.id);
+    await assertNotInTransit(this.tx, priced, 'đảo chi phí');
+    const sold =
+      priced.length > 0 &&
+      (await this.tx.stockMovement.count({
+        where: {
+          batchId: { in: priced },
+          NOT: { movementType: { in: ['PURCHASE_IN', 'COST_ADJUST', 'COST_EXPENSE'] } },
+        },
+      })) > 0;
+    if (sold && !(p.stepUpUntil && p.stepUpUntil.getTime() > Date.now()))
+      throw new AppError('STEP_UP_REQUIRED', 'Lô đã có bán / xuất — cần xác thực lại trước khi đảo chi phí');
+    const revId = uuidv7();
+    await this.tx.landedCostEntry.create({
+      data: {
+        id: revId,
+        receiptId: id,
+        typeCode: orig.typeCode,
+        amount: -orig.amount,
+        method: orig.method,
+        payer: orig.payer,
+        note: reason,
+        reversalOfId: orig.id,
+        createdBy: p.userId,
+      },
+    });
+    await this.tx.landedCostAllocation.createMany({
+      data: orig.allocations.map((a) => ({ entryId: revId, batchId: a.batchId, amount: -a.amount })),
+    });
+    for (const a of [...orig.allocations].sort((x, y) => (x.batchId < y.batchId ? -1 : 1)))
+      if (a.amount !== 0n)
+        await this.tx.inventoryBatch.update({
+          where: { id: a.batchId },
+          data: { landedExtraAmount: { decrement: a.amount }, version: { increment: 1 } },
+        });
+    await this.tx.landedCostEntry.update({ where: { id: revId }, data: { allocatedAt: new Date() } });
+    const lineOf = (batchId: string) => before.lines.find((l) => l.batch?.id === batchId)?.id ?? null;
+    const split: { batch: string; on_stock: string; to_cost_of_sold: string }[] = [];
+    for (const a of [...orig.allocations].sort((x, y) => (x.batchId < y.batchId ? -1 : 1))) {
+      if (a.amount === 0n || !priced.includes(a.batchId)) continue;
+      const r = await postCostChange(this.tx, {
+        batchId: a.batchId,
+        delta: -a.amount,
+        expenseLocationId: before.locationId,
+        sourceType: 'landed_cost_entry',
+        sourceId: revId,
+        sourceLineId: lineOf(a.batchId),
+        adjustReason: 'LANDED_COST_REVERSED',
+        expenseReason: 'LANDED_COST_REVERSED_SOLD',
+        createdBy: p.userId,
+      });
+      split.push({ batch: a.batchId, on_stock: r.adjusted.toString(), to_cost_of_sold: r.expensed.toString() });
+    }
+    const r = await this.load(id);
+    await this.ao.recordAudit({
+      action: 'goods_receipt.cost_reverse',
+      resourceType: 'goods_receipt',
+      resourceId: id,
+      reason,
+      before: { entry_id: orig.id, type_code: orig.typeCode, amount: orig.amount.toString() },
+      after: { reversal_id: revId, sold_before_change: sold, split },
     });
     return this.wire(r);
   }
@@ -1017,6 +1110,7 @@ export class ReceiptsService {
             payer: c.payer,
             note: c.note,
             allocated_at: c.allocatedAt,
+            reversal_of_id: c.reversalOfId,
           }))
         : [],
       lines: r.lines.map((l) => {

@@ -78,6 +78,8 @@ describe('0001_foundation', () => {
       'prisma/0012_purchasing_ledger',
       'prisma/0013_warehouse_devices',
       'prisma/0014_stock_documents',
+      'prisma/0015_cost_expense_enum',
+      'prisma/0016_cost_corrections',
     ]);
     await expect(
       applySqlMigrations({ url: ownerUrl, dir: SQL_DIR, prismaDir: PRISMA_DIR, env: passwords, log: () => undefined }),

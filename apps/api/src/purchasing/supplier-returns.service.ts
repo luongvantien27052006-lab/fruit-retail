@@ -1,3 +1,4 @@
+import { postCostChange } from '../inventory/cost-posting';
 import { Inject, Injectable } from '@nestjs/common';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
@@ -287,6 +288,20 @@ export class SupplierReturnsService {
       });
     }
     for (const m of moves) await stockWrite(() => this.tx.stockMovement.create({ data: m }));
+    // chi phí nhập không được hoàn của phần trả rời khỏi tồn kho vào chi phí (CP05 §8): giá trị tồn tại vị trí trả đưa về
+    // đúng giá lô × lượng còn lại; phần dư ghi COST_EXPENSE. Hủy phiếu trả đảo luôn các phát sinh này (cùng nguồn).
+    for (const batchId of [...new Set(batchIds)].sort())
+      await postCostChange(this.tx, {
+        batchId,
+        delta: 0n,
+        locationIds: [r.locationId],
+        expenseLocationId: r.locationId,
+        sourceType: 'supplier_return',
+        sourceId: id,
+        adjustReason: 'RETURN_UNRECOVERED_COST',
+        expenseReason: 'RETURN_UNRECOVERED_COST',
+        createdBy: p.userId,
+      });
     await syncBatchStatus(this.tx, batchIds); // trả hết ⇒ lô hết hàng (CP06 lát 2)
     await this.tx.supplierReturn.update({
       where: { id },

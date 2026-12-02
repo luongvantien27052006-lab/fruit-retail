@@ -692,6 +692,7 @@ enum MovementType {
   INTERNAL_USE
   OPENING_BALANCE
   COST_ADJUST // điều chỉnh giá vốn (khối lượng 0) — lô chờ giá được nhập giá / chi phí đến muộn
+  COST_EXPENSE // giá trị rời tồn kho (khối lượng 0): chênh giá / chi phí của hàng đã bán (giá vốn), chi phí nhập không hoàn của hàng trả (chi phí)
 
   @@schema("core")
 }
@@ -864,20 +865,24 @@ model InventoryBatch {
 
 /// Chi phí nhập theo phiếu (§5.4, §21.3.5) — phân bổ vào các lô của phiếu; chi phí đến muộn vẫn thêm được sau hoàn thành
 model LandedCostEntry {
-  id          String                 @id @db.Uuid
-  receiptId   String                 @map("receipt_id") @db.Uuid
-  typeCode    String                 @map("type_code")
-  amount      BigInt
-  method      AllocationMethod
-  payer       CostPayer
-  note        String?
+  id           String                 @id @db.Uuid
+  receiptId    String                 @map("receipt_id") @db.Uuid
+  typeCode     String                 @map("type_code")
+  amount       BigInt
+  method       AllocationMethod
+  payer        CostPayer
+  note         String?
   /// thời điểm đã phân bổ vào lô (phiếu hoàn thành hoặc thêm muộn)
-  allocatedAt DateTime?              @map("allocated_at") @db.Timestamptz(6)
-  createdBy   String                 @map("created_by") @db.Uuid
-  createdAt   DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
-  receipt     GoodsReceipt           @relation(fields: [receiptId], references: [id], onDelete: Cascade)
-  type        LandedCostType         @relation(fields: [typeCode], references: [code])
-  allocations LandedCostAllocation[]
+  allocatedAt  DateTime?              @map("allocated_at") @db.Timestamptz(6)
+  /// khoản đảo (số tiền âm) của một khoản đã phân bổ — CP06 lát 6
+  reversalOfId String?                @unique @map("reversal_of_id") @db.Uuid
+  reversalOf   LandedCostEntry?       @relation("LandedCostReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy   LandedCostEntry?       @relation("LandedCostReversal")
+  createdBy    String                 @map("created_by") @db.Uuid
+  createdAt    DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  receipt      GoodsReceipt           @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  type         LandedCostType         @relation(fields: [typeCode], references: [code])
+  allocations  LandedCostAllocation[]
 
   @@index([receiptId])
   @@map("landed_cost_entries")

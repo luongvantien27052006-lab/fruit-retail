@@ -88,6 +88,7 @@ const CostAdd = z
     manual_shares: Shares.optional(),
   })
   .strict();
+const CostReverse = z.object({ reason: text(500).pipe(z.string().min(3, 'lý do tối thiểu 3 ký tự')) }).strict();
 const Cancel = z.object({ version, reason: text(500).pipe(z.string().min(3, 'lý do tối thiểu 3 ký tự')) }).strict();
 const ReceiptList = z
   .object({
@@ -192,6 +193,19 @@ export class ReceiptsController {
   @Post(':id/costs')
   addCost(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(CostAdd)) b: z.infer<typeof CostAdd>) {
     return this.receipts.addCost(id, b);
+  }
+
+  /** Đảo khoản chi phí đã phân bổ (ghi sai — CP06 lát 6): chỉ Master; lô đã bán cần xác thực lại */
+  @RequirePermission('purchase_price:write')
+  @MasterOnly()
+  @HttpCode(200)
+  @Post(':id/costs/:entry_id/reverse')
+  reverseCost(
+    @Param('id', new ZodPipe(uuid)) id: string,
+    @Param('entry_id', new ZodPipe(uuid)) entryId: string,
+    @Body(new ZodPipe(CostReverse)) b: z.infer<typeof CostReverse>,
+  ) {
+    return this.receipts.reverseCost(id, entryId, b.reason);
   }
 
   @RequirePermission('purchase_price:write')

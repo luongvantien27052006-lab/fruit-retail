@@ -4702,6 +4702,60 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/costs/{entry_id}/reverse:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: entry_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminReceiptsIdCostsEntryIdReverse
+      tags: [inventory]
+      summary: 'Đảo khoản chi phí nhập đã phân bổ (ghi sai)'
+      description: >-
+        Phiếu đã hoàn thành. Ghi khoản đảo số tiền âm (phân bổ đúng −phần gốc từng lô), trừ chi phí lô; giá trị sổ kho: phần còn tồn chỉnh vào từng vị trí (COST_ADJUST), phần đã bán / xuất vào giá vốn ngày ghi nhận (COST_EXPENSE). Mỗi khoản đảo một lần; lô đang có hàng trên đường điều chuyển ⇒ chờ nhận xong; lô đã có bán / xuất ⇒ cần xác thực lại.
+      x-permission: 'purchase_price:write'
+      x-master-only: true
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCostReverseRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/receipts/{id}/costs/{entry_id}:
     parameters:
       - name: id
@@ -15784,7 +15838,7 @@ components:
     ReceiptCost:
       type: object
       description: 'Khoản chi phí nhập của phiếu (chỉ trả cho người có purchase_price:read).'
-      required: [id, type_code, type_name, amount, method, payer, note, allocated_at]
+      required: [id, type_code, type_name, amount, method, payer, note, allocated_at, reversal_of_id]
       additionalProperties: false
       properties:
         id:
@@ -15809,6 +15863,19 @@ components:
         allocated_at:
           type: [string, 'null']
           format: date-time
+        reversal_of_id:
+          type: [string, 'null']
+          format: uuid
+          description: 'khoản đảo (số tiền âm) của khoản này — CP06 lát 6'
+    ReceiptCostReverseRequest:
+      type: object
+      required: [reason]
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
     BatchCostRequest:
       type: object
       description: 'Ghi đúng một trong hai: invoice_amount hoặc price_per_kg. Sửa giá đã có cần reason; lô đã có bán ⇒ Master + xác thực lại.'

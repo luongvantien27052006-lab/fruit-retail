@@ -329,6 +329,20 @@ describe('Kiểm kê (CP06 lát 4)', () => {
     expect(await bal(shelf, b)).toBe(4000);
   });
 
+  it('kiểm dồn nhiều phiếu liền nhau không cộng thêm định mức: phiếu thứ hai hao 2,9% phải duyệt', async () => {
+    const plum = await sku('Mận');
+    const b = await stock(shelf, plum, 10000, 40000);
+    let s = await start(sm, shelf, [plum]);
+    s = await count(sm, s, s.lines[0] as Line, 9710);
+    expect((await sm.post(`/admin/stocktakes/${s.id}/submit`, { version: s.version })).body.status).toBe('COMPLETED');
+    let t = await start(sm, shelf, [plum]);
+    t = await count(sm, t, t.lines[0] as Line, 9430, 'Hao tiếp');
+    const sub = await sm.post(`/admin/stocktakes/${t.id}/submit`, { version: t.version });
+    expect(sub.body.status).toBe('PENDING_APPROVAL');
+    expect((sub.body as St).lines[0]).toMatchObject({ within_norm: false });
+    expect(await bal(shelf, b)).toBe(9710);
+  });
+
   it('hàng cân theo quả chỉ cân gam ⇒ giữ số quả theo sổ (không xóa số quả)', async () => {
     const melon = await sku('Dưa lưới', 'PIECE_BY_WEIGHT');
     await stock(shelf, melon, 6000, 50000, 4);

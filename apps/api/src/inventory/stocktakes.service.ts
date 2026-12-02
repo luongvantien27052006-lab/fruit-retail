@@ -45,6 +45,7 @@ const MAX_LINES = 2000;
 const DAY_MS = 86_400_000;
 /** số tuần tối đa nhân định mức hao hụt (lâu không kiểm cũng không được "hao hụt tự nhiên" quá 4 tuần) */
 const MAX_NORM_WEEKS = 4;
+const WEEK_MS = BigInt(7 * DAY_MS);
 const LOC = {
   select: { id: true, code: true, name: true, type: true, storeId: true, warehouseId: true, archivedAt: true },
 };
@@ -245,6 +246,7 @@ export class StocktakesService {
     const r = await this.lockDraft(id, version);
     const l = r.lines.find((x) => x.id === lineId);
     if (!l) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng kiểm kê');
+    await this.assertMayRecount(r, [l]); // xóa rồi thêm lại = đếm lại
     if (l.spoiledG > 0n || l.spoiledUnits > 0)
       throw invalid('Dòng đã có hàng "hủy ngay" — xóa phiếu hủy tạm liên kết trước', { field: 'line_id' });
     await this.tx.fileLink.deleteMany({ where: { ownerType: 'stocktake_line', ownerId: lineId } });
@@ -453,6 +455,8 @@ export class StocktakesService {
       throw invalid(`Còn ${left.length} lô chưa đếm — đếm hoặc bỏ khỏi phiếu trước khi gửi`, {
         uncounted: left.map((l) => l.batch.code),
       });
+    // tuần tự hóa các lần gửi cùng vị trí: lần sau thấy phiếu vừa hoàn thành (mốc định mức mới) — phiếu → advisory
+    await this.lockLocation(r.locationId);
     const since = await this.lastCountedAt(r.locationId, [...new Set(r.lines.map((l) => l.skuId))]);
     const seeBook = await this.seesBook(r);
     const now = Date.now();
@@ -467,10 +471,12 @@ export class StocktakesService {
       const count = stockBase(l.sku.saleUnitType as SaleUnitType) === 'COUNT';
       const expected = count ? BigInt(l.bookUnits - l.spoiledUnits) : l.bookG - l.spoiledG;
       const diff = count ? BigInt(v.u) : v.g;
+      // thời gian được hưởng định mức = thời gian THỰC từ lần kiểm hoàn thành trước của mặt hàng (không làm tròn lên ⇒ kiểm
+      // dồn nhiều phiếu liền nhau không được thêm định mức); chưa từng kiểm ⇒ tính từ phát sinh đầu, tối thiểu 1 tuần (T20)
       const from = since.get(l.skuId);
-      const weeks = BigInt(
-        Math.min(MAX_NORM_WEEKS, Math.max(1, Math.ceil((now - (from?.getTime() ?? now)) / (7 * DAY_MS)))),
-      );
+      let elapsed = BigInt(Math.max(0, now - (from?.at.getTime() ?? now)));
+      if (!from?.counted && elapsed < WEEK_MS) elapsed = WEEK_MS;
+      if (elapsed > WEEK_MS * BigInt(MAX_NORM_WEEKS)) elapsed = WEEK_MS * BigInt(MAX_NORM_WEEKS);
       const norm = BigInt(l.sku.shrinkNormBpsWeek ?? 0);
       // trong định mức (§5.7) chỉ khi THIẾU: |lệch| × 10.000 ≤ tồn kỳ vọng × định mức × số tuần (tối đa 4 tuần). Lệch thừa,
       // tồn kỳ vọng âm (hủy ngay vượt sổ) hay lệch số quả của hàng cân theo quả ⇒ ngoài định mức, phải duyệt.
@@ -478,7 +484,7 @@ export class StocktakesService {
       const within =
         !pieceOff &&
         expected >= 0n &&
-        (diff === 0n || (diff < 0n && expected > 0n && -diff * 10_000n <= expected * norm * weeks));
+        (diff === 0n || (diff < 0n && expected > 0n && -diff * 10_000n * WEEK_MS <= expected * norm * elapsed));
       const value = batchValue(l.batch, l.sku.saleUnitType, v.g, v.u);
       const bv = batchValue(
         l.batch,
@@ -697,16 +703,23 @@ export class StocktakesService {
    * vòng), nếu chưa từng ⇒ phát sinh đầu tiên của mặt hàng ở vị trí. Theo mặt hàng (không theo lô) ⇒ lô mới không được
    * hưởng định mức tích lũy từ ngày nhập; số tuần chặn tối đa MAX_NORM_WEEKS.
    */
-  private async lastCountedAt(locationId: string, skuIds: string[]): Promise<Map<string, Date>> {
-    const rows = await this.tx.$queryRaw<{ sku_id: string; at: Date | null }[]>`
+  private async lastCountedAt(
+    locationId: string,
+    skuIds: string[],
+  ): Promise<Map<string, { at: Date; counted: boolean }>> {
+    const rows = await this.tx.$queryRaw<{ sku_id: string; counted: Date | null; first: Date | null }[]>`
       SELECT k.id AS sku_id,
-             COALESCE(
-               (SELECT max(s.completed_at) FROM core.stocktake_lines l JOIN core.stocktakes s ON s.id = l.stocktake_id
-                 WHERE s.location_id = ${locationId}::uuid AND s.status = 'COMPLETED' AND l.sku_id = k.id),
-               (SELECT min(m.created_at) FROM core.stock_movements m
-                 WHERE m.location_id = ${locationId}::uuid AND m.sku_id = k.id)) AS at
+             (SELECT max(s.completed_at) FROM core.stocktake_lines l JOIN core.stocktakes s ON s.id = l.stocktake_id
+               WHERE s.location_id = ${locationId}::uuid AND s.status = 'COMPLETED' AND l.sku_id = k.id) AS counted,
+             (SELECT min(m.created_at) FROM core.stock_movements m
+               WHERE m.location_id = ${locationId}::uuid AND m.sku_id = k.id) AS first
         FROM unnest(${skuIds}::uuid[]) AS k(id)`;
-    return new Map(rows.filter((x) => x.at).map((x) => [x.sku_id, x.at as Date]));
+    const out = new Map<string, { at: Date; counted: boolean }>();
+    for (const x of rows) {
+      if (x.counted) out.set(x.sku_id, { at: x.counted, counted: true });
+      else if (x.first) out.set(x.sku_id, { at: x.first, counted: false });
+    }
+    return out;
   }
 
   /** khóa giao dịch theo vị trí cho tập lô của phiếu kiểm mở (chống hai phiếu cùng thêm một lô) — không khóa hàng nào */

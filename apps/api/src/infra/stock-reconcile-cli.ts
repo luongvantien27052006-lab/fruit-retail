@@ -28,6 +28,10 @@ async function main(): Promise<number> {
       console.log(
         `Cảnh báo: ${r.pieceDrift.length} số dư hàng cân theo quả còn gam mà hết quả (hoặc ngược lại) — kiểm kê để dọn.`,
       );
+    if (r.pendingSpoilage.length)
+      console.log(
+        `Cảnh báo: ${r.pendingSpoilage.length} phiếu hủy liên kết phiếu kiểm đã hoàn thành chưa hoàn thành — lượng hủy chưa trừ kho.`,
+      );
     console.log(
       r.ok ? 'Sổ kho khớp: tổng phát sinh = số dư; trạng thái lô đúng.' : 'Sổ kho LỆCH — xem chi tiết ở trên.',
     );

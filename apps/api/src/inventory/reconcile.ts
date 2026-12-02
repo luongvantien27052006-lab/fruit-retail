@@ -22,6 +22,12 @@ export interface PieceDrift {
   onHandG: string;
   onHandUnits: string;
 }
+/** phiếu kiểm đã hoàn thành mà phiếu hủy "hủy ngay" liên kết chưa hoàn thành — lượng hủy đã loại khỏi hao hụt kiểm kê nhưng chưa trừ kho */
+export interface PendingSpoilage {
+  stocktakeCode: string;
+  spoilageCode: string;
+  status: string;
+}
 export interface ReconcileReport {
   /** sổ kho khớp số dư và trạng thái lô đúng (cảnh báo hàng cân theo quả không tính vào đây) */
   ok: boolean;
@@ -31,6 +37,8 @@ export interface ReconcileReport {
   batchStatus: StatusDrift[];
   /** cảnh báo cho kiểm kê (không làm lệnh thất bại) */
   pieceDrift: PieceDrift[];
+  /** cảnh báo: phiếu hủy liên kết kiểm kê còn treo (không làm lệnh thất bại) */
+  pendingSpoilage: PendingSpoilage[];
 }
 
 const LIMIT = 1000;
@@ -38,7 +46,7 @@ const LIMIT = 1000;
 /**
  * Đối soát sổ kho (lệnh nghiệm thu module kho — CP06, REGRESSION.md): (1) tổng phát sinh = số dư theo (vị trí, lô)
  * (`core.stock_reconcile()`); (2) trạng thái hết hàng của lô khớp tồn (cùng quy tắc `syncBatchStatus`); (3) cảnh báo hàng
- * cân theo quả còn gam mà hết quả / còn quả mà hết gam. Chỉ đọc, quét toàn sổ ⇒ chạy như lệnh nghiệm thu / chạy đêm, KHÔNG
+ * cân theo quả còn gam mà hết quả / còn quả mà hết gam; (4) cảnh báo phiếu hủy liên kết kiểm kê còn treo. Chỉ đọc, quét toàn sổ ⇒ chạy như lệnh nghiệm thu / chạy đêm, KHÔNG
  * gọi trong request. Muốn các phần cùng một ảnh chụp ⇒ gọi trong transaction REPEATABLE READ chỉ đọc (lệnh đối soát làm vậy).
  */
 export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<ReconcileReport> {
@@ -75,9 +83,14 @@ export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<Reconc
      WHERE k.sale_unit_type = 'PIECE_BY_WEIGHT'
        AND ((s.on_hand_g > 0 AND s.on_hand_units <= 0) OR (s.on_hand_units > 0 AND s.on_hand_g <= 0))
      ORDER BY b.code, s.location_id LIMIT ${LIMIT + 1}`;
+  const spoil = await db.$queryRaw<{ st: string; sp: string; status: string }[]>`
+    SELECT k.code AS st, s.code AS sp, s.status::text AS status
+      FROM core.spoilage_logs s JOIN core.stocktakes k ON k.id = s.stocktake_id
+     WHERE k.status = 'COMPLETED' AND s.status <> 'COMPLETED'
+     ORDER BY k.code, s.code LIMIT ${LIMIT + 1}`;
   return {
     ok: ledger.length === 0 && drift.length === 0,
-    truncated: ledger.length > LIMIT || drift.length > LIMIT || pieces.length > LIMIT,
+    truncated: ledger.length > LIMIT || drift.length > LIMIT || pieces.length > LIMIT || spoil.length > LIMIT,
     ledger: ledger.slice(0, LIMIT).map((r) => ({
       locationId: r.location_id,
       batchId: r.batch_id,
@@ -96,5 +109,6 @@ export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<Reconc
       onHandG: String(r.g),
       onHandUnits: String(r.u),
     })),
+    pendingSpoilage: spoil.slice(0, LIMIT).map((r) => ({ stocktakeCode: r.st, spoilageCode: r.sp, status: r.status })),
   };
 }

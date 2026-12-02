@@ -6011,7 +6011,7 @@ paths:
             type: string
             enum: [ALL, MATCHED, VARIANCE, UNCOUNTED]
             default: ALL
-            description: 'Tất cả / Khớp / Lệch / Chưa kiểm — đếm mù: khi phiếu còn tạm, người chỉ có quyền đếm không lọc được Khớp / Lệch'
+            description: 'Tất cả / Khớp / Lệch / Chưa kiểm — đếm mù: khi phiếu còn tạm hoặc chờ duyệt, người chỉ có quyền đếm không lọc được Khớp / Lệch'
       responses:
         '200':
           description: Thành công
@@ -6319,7 +6319,7 @@ paths:
       tags: [inventory]
       summary: 'Gửi phiếu kiểm: trong định mức ⇒ hoàn thành luôn; ngoài định mức ⇒ chờ duyệt'
       description: >-
-        Mọi lô phải đã đếm. Lệch ngoài định mức hao hụt (định mức %/tuần của mặt hàng × số tuần từ lần kiểm trước, tối thiểu 1) bắt buộc giải trình (T20, T21).
+        Mọi lô phải đã đếm. Lệch ngoài định mức hao hụt (định mức %/tuần của mặt hàng × số tuần từ lần kiểm trước của mặt hàng, tối thiểu 1, tối đa 4; chỉ lệch thiếu được tính trong định mức — lệch thừa, lệch số quả phải duyệt) bắt buộc giải trình (T20, T21). Người đếm mù gửi không nhận danh sách lô thiếu giải trình — phiếu đi chờ duyệt, người duyệt trả về.
       x-permission: 'stocktake:create'
       x-spec-ref: '§5.7'
       x-detail-cp: CP06
@@ -15124,7 +15124,7 @@ components:
         blind:
           type: boolean
           default: true
-          description: 'đếm mù: người chỉ có quyền đếm không thấy tồn sổ khi phiếu còn tạm'
+          description: 'đếm mù: người chỉ có quyền đếm không thấy tồn sổ khi phiếu còn tạm / chờ duyệt, không sửa số đã đếm. Chỉ người duyệt / Master được đặt false.'
         note:
           type: [string, 'null']
           maxLength: 2000

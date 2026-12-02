@@ -656,6 +656,20 @@ END $$;
 CREATE TRIGGER spoilage_stocktake_guard BEFORE INSERT OR UPDATE ON core.spoilage_logs
   FOR EACH ROW EXECUTE FUNCTION core.spoilage_stocktake_guard();
 
+-- bốn mắt kiểm kê: người duyệt không được là người đã đếm bất kỳ dòng nào (≠ người tạo đã có CHECK stocktakes_approver)
+CREATE OR REPLACE FUNCTION core.stocktake_four_eyes() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF NEW.approved_by IS NOT NULL AND NEW.approved_by IS DISTINCT FROM OLD.approved_by
+     AND EXISTS (SELECT 1 FROM core.stocktake_lines WHERE stocktake_id = NEW.id AND counted_by = NEW.approved_by) THEN
+    RAISE EXCEPTION 'stocktakes: người duyệt không được là người đã đếm' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER stocktake_four_eyes BEFORE UPDATE ON core.stocktakes
+  FOR EACH ROW EXECUTE FUNCTION core.stocktake_four_eyes();
+
 -- ── 4. Ảnh chứng từ: thêm chủ mới (hủy hàng — bằng chứng bắt buộc §5.9; điều chuyển — ảnh chênh lệch; kiểm kê) ──
 ALTER TABLE core.file_links DROP CONSTRAINT file_links_owner;
 ALTER TABLE core.file_links

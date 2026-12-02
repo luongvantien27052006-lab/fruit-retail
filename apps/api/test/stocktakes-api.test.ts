@@ -11,6 +11,8 @@ type Line = {
   sku: { id: string };
   book_g: number | null;
   counted_g: number | null;
+  counted_units?: number | null;
+  variance_units?: number | null;
   variance_g: number | null;
   within_norm: boolean | null;
   group: string;
@@ -59,23 +61,23 @@ describe('Kiểm kê (CP06 lát 4)', () => {
     return id;
   }
   /** mặt hàng cân, định mức hao hụt 3%/tuần */
-  async function sku(name: string) {
+  async function sku(name: string, type = 'WEIGHT') {
     const prod = randomUUID();
     await e.db.q(`INSERT INTO core.products (id, category_id, name) VALUES ($1, $2, $3)`, [prod, cat, name]);
     const id = randomUUID();
     await e.db.q(
       `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type, shelf_life_days, shrink_norm_bps_week)
-       VALUES ($1, $2, $3, $4, 'WEIGHT', 10, 300)`,
-      [id, prod, `S-${e.hex()}`, name],
+       VALUES ($1, $2, $3, $4, $5::core."SaleUnitType", 10, 300)`,
+      [id, prod, `S-${e.hex()}`, name, type],
     );
     return id;
   }
   /** nhập thẳng vào kệ cửa hàng: g gam, giá theo kg */
-  async function stock(loc: string, skuId: string, g: number, perKg: number) {
+  async function stock(loc: string, skuId: string, g: number, perKg: number, units?: number) {
     const r = await e.master.post('/admin/receipts', {
       supplier_id: supplier,
       location_id: loc,
-      lines: [{ sku_id: skuId, containers: 0, gross_g: g, invoice_price_per_kg: perKg }],
+      lines: [{ sku_id: skuId, containers: 0, gross_g: g, invoice_price_per_kg: perKg, ...(units ? { units } : {}) }],
     });
     expect(r.status).toBe(201);
     const d = await e.master.post(`/admin/receipts/${r.body.id as string}/complete`, { version: r.body.version });
@@ -245,6 +247,103 @@ describe('Kiểm kê (CP06 lát 4)', () => {
     expect(asMaster.lines.map((l) => l.variance_g)).toEqual([-100]);
     // cửa hàng khác không thấy phiếu
     expect(err(await sm.get(`/admin/stocktakes/${s.id}`))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    // người đếm mù không tắt được đếm mù, không sửa số đã đếm (dò tồn sổ)
+    expect(err(await counter.post('/admin/stocktakes', { location_id: loc, blind: false }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    expect(
+      err(
+        await counter.patch(`/admin/stocktakes/${s.id}/lines/${(s.lines[0] as Line).id}`, {
+          version: s.version,
+          counted_g: 3000,
+        }),
+      ),
+    ).toEqual([403, 'ACTION_FORBIDDEN']);
+    // hao 3,3% > định mức 3%, chưa giải trình: người đếm mù gửi KHÔNG nhận danh sách lô lệch — phiếu đi chờ duyệt
+    const sub = await counter.post(`/admin/stocktakes/${s.id}/submit`, { version: s.version });
+    expect(sub.status).toBe(200);
+    expect(sub.body).toMatchObject({ status: 'PENDING_APPROVAL', can_see_book: false, variance_value: null });
+    expect((sub.body as St).lines[0]).toMatchObject({ book_g: null, variance_g: null, within_norm: null });
+    expect((await counter.get(`/admin/stocktakes/${s.id}`)).body).toMatchObject({ can_see_book: false });
+    // người duyệt không duyệt được lô ngoài định mức chưa giải trình ⇒ trả về; người đếm ghi giải trình (được), gửi lại
+    expect(err(await e.master.post(`/admin/stocktakes/${s.id}/approve`, { version: sub.body.version }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const rj = await e.master.post(`/admin/stocktakes/${s.id}/reject`, {
+      version: sub.body.version,
+      reason: 'Ghi giải trình',
+    });
+    expect(rj.status).toBe(200);
+    const ex = await counter.patch(`/admin/stocktakes/${s.id}/lines/${(s.lines[0] as Line).id}`, {
+      version: rj.body.version,
+      explanation: 'Kiwi khô héo',
+    });
+    expect(ex.status).toBe(200);
+    expect((ex.body as St).lines[0]).toMatchObject({ counted_g: 2900, book_g: null });
+    const sub2 = await counter.post(`/admin/stocktakes/${s.id}/submit`, { version: ex.body.version });
+    const ok = await e.master.post(`/admin/stocktakes/${s.id}/approve`, { version: sub2.body.version });
+    expect(ok.status).toBe(200);
+    expect((await counter.get(`/admin/stocktakes/${s.id}`)).body).toMatchObject({
+      status: 'COMPLETED',
+      can_see_book: true,
+    });
+  });
+
+  it('bốn mắt + chồng phiếu + lệch thừa: người đã đếm không duyệt; một lô một phiếu mở; thừa hàng phải duyệt', async () => {
+    const pear = await sku('Lê');
+    const b = await stock(shelf, pear, 4000, 40000);
+    let s = await start(sm, shelf, [pear]);
+    // lô đang trên phiếu mở ⇒ không tạo phiếu thứ hai chứa lô đó
+    expect(err(await e.master.post('/admin/stocktakes', { location_id: shelf, sku_ids: [pear] }))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    // lệch THỪA (trong 3% nhưng vẫn ngoài định mức theo §5.7) ⇒ người thấy sổ bị bắt giải trình
+    s = await count(e.master, s, s.lines[0] as Line, 4050);
+    expect(err(await sm.post(`/admin/stocktakes/${s.id}/submit`, { version: s.version }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    s = (
+      await sm.patch(`/admin/stocktakes/${s.id}/lines/${(s.lines[0] as Line).id}`, {
+        version: s.version,
+        explanation: 'Cân lệch',
+      })
+    ).body as St;
+    const sub = await sm.post(`/admin/stocktakes/${s.id}/submit`, { version: s.version });
+    expect(sub.body).toMatchObject({ status: 'PENDING_APPROVAL' });
+    expect((sub.body as St).lines[0]).toMatchObject({ variance_g: 50, within_norm: false });
+    // Master đã đếm dòng ⇒ không duyệt (dịch vụ + trigger cơ sở dữ liệu)
+    expect(err(await e.master.post(`/admin/stocktakes/${s.id}/approve`, { version: sub.body.version }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    await expect(
+      e.db.q(`UPDATE core.stocktakes SET status = 'COMPLETED', approved_by = $2, completed_by = $2 WHERE id = $1`, [
+        s.id,
+        e.masterId,
+      ]),
+    ).rejects.toThrow(/người duyệt không được là người đã đếm/);
+    expect(await bal(shelf, b)).toBe(4000);
+  });
+
+  it('hàng cân theo quả chỉ cân gam ⇒ giữ số quả theo sổ (không xóa số quả)', async () => {
+    const melon = await sku('Dưa lưới', 'PIECE_BY_WEIGHT');
+    await stock(shelf, melon, 6000, 50000, 4);
+    let s = await start(sm, shelf, [melon]);
+    s = await count(sm, s, s.lines[0] as Line, 5900);
+    expect(s.lines[0]).toMatchObject({ counted_g: 5900, counted_units: 4, variance_units: 0 });
+    const r = await sm.post(`/admin/stocktakes/${s.id}/count-sku`, {
+      version: s.version,
+      sku_id: melon,
+      counted_g: 5950,
+    });
+    expect(r.status).toBe(200);
+    expect((r.body as St).lines[0]).toMatchObject({ counted_g: 5950, counted_units: 4 });
+    const done = await sm.post(`/admin/stocktakes/${s.id}/submit`, { version: r.body.version });
+    expect(done.body.status).toBe('COMPLETED');
   });
 
   it('đếm theo mặt hàng: thiếu trừ dần từ lô nhận sớm nhất; xóa phiếu tạm xóa luôn phiếu hủy tạm', async () => {

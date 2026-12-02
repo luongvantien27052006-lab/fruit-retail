@@ -43,6 +43,8 @@ export type LineGroup = 'ALL' | 'MATCHED' | 'VARIANCE' | 'UNCOUNTED';
 
 const MAX_LINES = 2000;
 const DAY_MS = 86_400_000;
+/** số tuần tối đa nhân định mức hao hụt (lâu không kiểm cũng không được "hao hụt tự nhiên" quá 4 tuần) */
+const MAX_NORM_WEEKS = 4;
 const LOC = {
   select: { id: true, code: true, name: true, type: true, storeId: true, warehouseId: true, archivedAt: true },
 };
@@ -80,7 +82,8 @@ function dims(t: string, g: number | undefined, u: number | undefined) {
   const base = stockBase(t as SaleUnitType);
   if (base === 'COUNT') {
     if (g) throw invalid('Hàng đếm ghi theo số đơn vị (không theo gam)', { field: 'counted_g' });
-    return { g: 0n, u: u ?? 0 };
+    if (u === undefined) throw invalid('Hàng đếm cần số đơn vị', { field: 'counted_units' });
+    return { g: 0n, u };
   }
   if (base === 'GRAM') {
     if (u && t !== 'PIECE_BY_WEIGHT') throw invalid('Hàng cân ghi theo gam', { field: 'counted_units' });
@@ -168,6 +171,10 @@ export class StocktakesService {
       throw invalid('Không tìm thấy vị trí trong phạm vi của bạn', { field: 'location_id' });
     if (loc.archivedAt || loc.type === 'IN_TRANSIT')
       throw invalid('Không kiểm kê vị trí đã lưu trữ hoặc vị trí "đang vận chuyển"', { field: 'location_id' });
+    // tắt đếm mù = người đếm thấy tồn sổ ⇒ chỉ người duyệt / Master được chọn
+    if (b.blind === false && !(await this.canSeeBook(loc)))
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ người duyệt kiểm kê được tắt đếm mù', { field: 'blind' });
+    await this.lockLocation(loc.id);
     const skuIds = b.sku_ids?.length ? [...new Set(b.sku_ids)] : null;
     // danh sách lô còn tồn (hoặc âm tạm) — chỉ đọc, không khóa lô (tồn sổ chụp lại lúc đếm từng dòng)
     const bal = await this.tx.stockBalance.findMany({
@@ -181,6 +188,10 @@ export class StocktakesService {
     const rows = bal.filter((x) => stockBase(x.sku.saleUnitType as SaleUnitType) !== 'NONE');
     if (!rows.length) throw invalid('Vị trí không có hàng tồn để kiểm (của các mặt hàng đã chọn)');
     if (rows.length > MAX_LINES) throw invalid(`Một phiếu kiểm kê tối đa ${MAX_LINES} lô — chia theo mặt hàng`);
+    await this.assertNoOverlap(
+      loc.id,
+      rows.map((x) => x.batchId),
+    );
     const id = uuidv7();
     const [code] = await nextCodes(this.tx, 'KK', 1); // chưa giữ khóa lô nào ⇒ an toàn
     await this.tx.stocktake.create({
@@ -219,8 +230,11 @@ export class StocktakesService {
     });
     if (!b || b.status === 'WRITTEN_OFF' || stockBase(b.sku.saleUnitType as SaleUnitType) === 'NONE')
       throw invalid('Không tìm thấy lô còn quản lý tồn', { field: 'batch_id' });
-    const cur = await this.bookOf(r.locationId, [batchId]);
-    const c = cur.get(batchId) ?? { g: 0n, u: 0 };
+    // chỉ lô đã từng có ở vị trí này (có dòng số dư) — không kéo lô của cửa hàng / kho khác vào phiếu
+    const c = (await this.bookOf(r.locationId, [batchId])).get(batchId);
+    if (!c) throw invalid('Lô chưa từng có ở vị trí này', { field: 'batch_id' });
+    await this.lockLocation(r.locationId);
+    await this.assertNoOverlap(r.locationId, [batchId]);
     await this.tx.stocktakeLine.create({
       data: { id: uuidv7(), stocktakeId: id, batchId, skuId: b.skuId, bookG: c.g, bookUnits: c.u },
     });
@@ -246,8 +260,12 @@ export class StocktakesService {
     if (!l) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng kiểm kê');
     const data: Prisma.StocktakeLineUpdateInput = {};
     if (c.counted_g !== undefined || c.counted_units !== undefined) {
-      const d = dims(l.sku.saleUnitType, c.counted_g, c.counted_units);
+      await this.assertMayRecount(r, [l]);
       const cur = (await this.bookOf(r.locationId, [l.batchId])).get(l.batchId) ?? { g: 0n, u: 0 };
+      const d = dims(l.sku.saleUnitType, c.counted_g, c.counted_units);
+      // hàng cân theo quả chỉ cân gam (không đếm quả) ⇒ giữ số quả = sổ − hủy ngay (lệch quả 0), không xóa số quả
+      if (l.sku.saleUnitType === 'PIECE_BY_WEIGHT' && c.counted_units === undefined)
+        d.u = Math.max(0, cur.u - l.spoiledUnits);
       Object.assign(data, {
         countedG: d.g,
         countedUnits: d.u,
@@ -259,7 +277,16 @@ export class StocktakesService {
     if (c.explanation !== undefined) data.explanation = c.explanation?.trim() || null;
     if (!Object.keys(data).length) throw invalid('Cần số đếm hoặc giải trình');
     await this.tx.stocktakeLine.update({ where: { id: lineId }, data });
-    return this.bump(id, 'stocktake.count');
+    return this.bump(id, 'stocktake.count', {
+      line: lineId,
+      batch: l.batch.code,
+      before: { counted_g: num(l.countedG), counted_units: l.countedUnits, explanation: l.explanation },
+      after: {
+        counted_g: data.countedG === undefined ? num(l.countedG) : Number(data.countedG),
+        counted_units: data.countedUnits === undefined ? l.countedUnits : data.countedUnits,
+        explanation: data.explanation === undefined ? l.explanation : data.explanation,
+      },
+    });
   }
 
   /**
@@ -271,8 +298,10 @@ export class StocktakesService {
     const r = await this.lockDraft(id, version);
     const ls = r.lines.filter((x) => x.skuId === skuId);
     if (!ls.length) throw invalid('Mặt hàng không có lô nào trên phiếu', { field: 'sku_id' });
+    await this.assertMayRecount(r, ls);
     const t = (ls[0] as LineRow).sku.saleUnitType;
     const d = dims(t, c.counted_g, c.counted_units);
+    const keepPieces = t === 'PIECE_BY_WEIGHT' && c.counted_units === undefined;
     const cur = await this.bookOf(
       r.locationId,
       ls.map((x) => x.batchId),
@@ -294,7 +323,8 @@ export class StocktakesService {
       return base;
     };
     const gs = spread(d.g, (e) => e.g);
-    const us = spread(BigInt(d.u), (e) => BigInt(e.u));
+    // cân theo quả chỉ cân gam ⇒ mỗi lô giữ số quả = sổ − hủy ngay (lệch quả 0)
+    const us = keepPieces ? exp.map((e) => BigInt(Math.max(0, e.u))) : spread(BigInt(d.u), (e) => BigInt(e.u));
     for (const [i, e] of exp.entries())
       await this.tx.stocktakeLine.update({
         where: { id: e.l.id },
@@ -307,7 +337,15 @@ export class StocktakesService {
           ...(c.explanation !== undefined ? { explanation: c.explanation?.trim() || null } : {}),
         },
       });
-    return this.bump(id, 'stocktake.count_sku');
+    return this.bump(id, 'stocktake.count_sku', {
+      sku: (ls[0] as LineRow).sku.skuCode,
+      counted: exp.map((e, i) => ({
+        line: e.l.id,
+        batch: e.l.batch.code,
+        before: { counted_g: num(e.l.countedG), counted_units: e.l.countedUnits },
+        after: { counted_g: Number(gs[i]), counted_units: Number(us[i]) },
+      })),
+    });
   }
 
   /**
@@ -329,9 +367,13 @@ export class StocktakesService {
     if (reason.requiresNote && !s.note?.trim()) throw invalid('Lý do này cần ghi chú', { field: 'note' });
     const d = dims(l.sku.saleUnitType, s.qty_g, s.qty_units);
     if (d.g <= 0n && d.u <= 0) throw invalid('Lượng hủy phải lớn hơn 0', { field: 'qty_g' });
-    const cur = (await this.bookOf(r.locationId, [l.batchId])).get(l.batchId) ?? { g: 0n, u: 0 };
-    if (l.spoiledG + d.g > (cur.g > 0n ? cur.g : 0n) || l.spoiledUnits + d.u > (cur.u > 0 ? cur.u : 0))
-      throw invalid('Lượng hủy vượt tồn sổ của lô ở vị trí này', { field: 'qty_g' });
+    // chỉ người thấy tồn sổ mới bị chặn "vượt tồn sổ" — với người đếm mù lỗi này là câu hỏi dò tồn sổ; hủy vượt sổ của họ
+    // làm dòng lệch thừa ⇒ ngoài định mức ⇒ người duyệt xem xét
+    if (await this.seesBook(r)) {
+      const cur = (await this.bookOf(r.locationId, [l.batchId])).get(l.batchId) ?? { g: 0n, u: 0 };
+      if (l.spoiledG + d.g > (cur.g > 0n ? cur.g : 0n) || l.spoiledUnits + d.u > (cur.u > 0 ? cur.u : 0))
+        throw invalid('Lượng hủy vượt tồn sổ của lô ở vị trí này', { field: 'qty_g' });
+    }
     let log = r.spoilages.find((x) => x.status === 'DRAFT' && x.reasonCode === reason.code);
     if (!log) {
       const [code] = await nextCodes(this.tx, 'HH', 1); // bộ đếm cuối cùng (không khóa lô nào)
@@ -411,10 +453,8 @@ export class StocktakesService {
       throw invalid(`Còn ${left.length} lô chưa đếm — đếm hoặc bỏ khỏi phiếu trước khi gửi`, {
         uncounted: left.map((l) => l.batch.code),
       });
-    const since = await this.lastCountedAt(
-      r.locationId,
-      r.lines.map((l) => l.batchId),
-    );
+    const since = await this.lastCountedAt(r.locationId, [...new Set(r.lines.map((l) => l.skuId))]);
+    const seeBook = await this.seesBook(r);
     const now = Date.now();
     let total = 0n;
     let bookValue = 0n;
@@ -427,13 +467,18 @@ export class StocktakesService {
       const count = stockBase(l.sku.saleUnitType as SaleUnitType) === 'COUNT';
       const expected = count ? BigInt(l.bookUnits - l.spoiledUnits) : l.bookG - l.spoiledG;
       const diff = count ? BigInt(v.u) : v.g;
-      const from = since.get(l.batchId);
-      const weeks = BigInt(Math.max(1, Math.ceil((now - (from?.getTime() ?? now)) / (7 * DAY_MS))));
+      const from = since.get(l.skuId);
+      const weeks = BigInt(
+        Math.min(MAX_NORM_WEEKS, Math.max(1, Math.ceil((now - (from?.getTime() ?? now)) / (7 * DAY_MS)))),
+      );
       const norm = BigInt(l.sku.shrinkNormBpsWeek ?? 0);
-      // lệch (thiếu hay thừa) trong định mức: |lệch| × 10.000 ≤ tồn kỳ vọng × định mức × số tuần; lệch số quả của hàng
-      // cân theo quả không xét định mức (gam là chiều chính)
-      const abs = diff < 0n ? -diff : diff;
-      const within = diff === 0n || (expected > 0n && abs * 10_000n <= expected * norm * weeks);
+      // trong định mức (§5.7) chỉ khi THIẾU: |lệch| × 10.000 ≤ tồn kỳ vọng × định mức × số tuần (tối đa 4 tuần). Lệch thừa,
+      // tồn kỳ vọng âm (hủy ngay vượt sổ) hay lệch số quả của hàng cân theo quả ⇒ ngoài định mức, phải duyệt.
+      const pieceOff = l.sku.saleUnitType === 'PIECE_BY_WEIGHT' && v.u !== 0;
+      const within =
+        !pieceOff &&
+        expected >= 0n &&
+        (diff === 0n || (diff < 0n && expected > 0n && -diff * 10_000n <= expected * norm * weeks));
       const value = batchValue(l.batch, l.sku.saleUnitType, v.g, v.u);
       const bv = batchValue(
         l.batch,
@@ -454,7 +499,8 @@ export class StocktakesService {
         data: { varianceG: v.g, varianceUnits: v.u, varianceValue: value, withinNorm: within },
       });
     }
-    if (missing.length)
+    // người đếm mù không nhận danh sách lô thiếu giải trình (lộ lô nào lệch); phiếu đi chờ duyệt, người duyệt trả về
+    if (missing.length && seeBook)
       throw invalid(`Lệch ngoài định mức — bắt buộc giải trình các lô: ${missing.join(', ')}`, {
         field: 'explanation',
         batches: missing,
@@ -476,6 +522,7 @@ export class StocktakesService {
       variance_value: total.toString(),
       out_of_norm_value: outUnknown ? null : outValue.toString(),
       auto_approved: allWithin,
+      unexplained: missing,
     });
     return this.wire(out, await this.canSeeBook(out.location), 'ALL', true);
   }
@@ -501,7 +548,14 @@ export class StocktakesService {
     const p = this.principal();
     const r = await this.lockState(id, version, 'PENDING_APPROVAL');
     await this.requireApprover(r);
-    if (r.createdBy === p.userId) throw new AppError('ACTION_FORBIDDEN', 'Người duyệt phải khác người tạo phiếu');
+    if (r.createdBy === p.userId || r.lines.some((l) => l.countedBy === p.userId))
+      throw new AppError('ACTION_FORBIDDEN', 'Người duyệt phải khác người tạo phiếu và người đã đếm');
+    const unexplained = r.lines.filter((l) => !l.withinNorm && !l.explanation).map((l) => l.batch.code);
+    if (unexplained.length)
+      throw invalid(`Còn lô ngoài định mức chưa giải trình — trả về để giải trình: ${unexplained.join(', ')}`, {
+        field: 'explanation',
+        batches: unexplained,
+      });
     let outValue = 0n;
     let unknown = false;
     let bookValue = 0n;
@@ -595,6 +649,19 @@ export class StocktakesService {
       this.tx,
       r.lines.map((l) => l.batchId),
     );
+    // lô đã bị phiếu kiểm khác điều chỉnh SAU lúc đếm dòng này ⇒ lệch của dòng đã cũ (điều chỉnh hai lần) ⇒ đếm lại
+    const stale = await this.tx.$queryRaw<{ code: string }[]>`
+      SELECT DISTINCT b.code FROM core.stocktake_lines l
+        JOIN core.stock_movements m ON m.batch_id = l.batch_id AND m.location_id = ${r.locationId}::uuid
+        JOIN core.inventory_batches b ON b.id = l.batch_id
+       WHERE l.stocktake_id = ${id}::uuid AND m.movement_type = 'STOCKTAKE_ADJ'
+         AND m.source_id <> ${id}::uuid AND m.created_at > l.counted_at`;
+    if (stale.length)
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        `Lô đã được phiếu kiểm khác điều chỉnh sau lúc đếm — trả về và đếm lại: ${stale.map((x) => x.code).join(', ')}`,
+        { batches: stale.map((x) => x.code) },
+      );
     const ms: MovementInput[] = r.lines
       .filter((l) => (l.varianceG ?? 0n) !== 0n || (l.varianceUnits ?? 0) !== 0)
       .map((l) => ({
@@ -611,20 +678,69 @@ export class StocktakesService {
         reasonCode: l.withinNorm ? 'NATURAL_SHRINK' : reasonCode,
         createdBy: p.userId,
       }));
-    if (ms.length) await postMovements(this.tx, ms, vnDay());
+    if (!ms.length) return;
+    try {
+      await postMovements(this.tx, ms, vnDay());
+    } catch (e) {
+      if (e instanceof AppError && e.code === 'STOCK_INSUFFICIENT')
+        throw new AppError(
+          'STOCK_INSUFFICIENT',
+          'Tồn kho đã giảm từ lúc đếm (hàng xuất đi trong lúc chờ) — điều chỉnh làm kho âm; trả về và đếm lại',
+          e.details,
+        );
+      throw e;
+    }
   }
 
-  /** mốc tính định mức của từng lô ở vị trí: lần kiểm hoàn thành gần nhất có lô này, nếu chưa từng ⇒ lúc lô tới vị trí */
-  private async lastCountedAt(locationId: string, batchIds: string[]): Promise<Map<string, Date>> {
-    const rows = await this.tx.$queryRaw<{ batch_id: string; at: Date | null }[]>`
-      SELECT b.id AS batch_id,
+  /**
+   * mốc tính định mức của từng MẶT HÀNG ở vị trí: lần kiểm hoàn thành gần nhất có mặt hàng này (kiểm toàn bộ hay xoay
+   * vòng), nếu chưa từng ⇒ phát sinh đầu tiên của mặt hàng ở vị trí. Theo mặt hàng (không theo lô) ⇒ lô mới không được
+   * hưởng định mức tích lũy từ ngày nhập; số tuần chặn tối đa MAX_NORM_WEEKS.
+   */
+  private async lastCountedAt(locationId: string, skuIds: string[]): Promise<Map<string, Date>> {
+    const rows = await this.tx.$queryRaw<{ sku_id: string; at: Date | null }[]>`
+      SELECT k.id AS sku_id,
              COALESCE(
                (SELECT max(s.completed_at) FROM core.stocktake_lines l JOIN core.stocktakes s ON s.id = l.stocktake_id
-                 WHERE s.location_id = ${locationId}::uuid AND s.status = 'COMPLETED' AND l.batch_id = b.id),
+                 WHERE s.location_id = ${locationId}::uuid AND s.status = 'COMPLETED' AND l.sku_id = k.id),
                (SELECT min(m.created_at) FROM core.stock_movements m
-                 WHERE m.location_id = ${locationId}::uuid AND m.batch_id = b.id)) AS at
-        FROM unnest(${batchIds}::uuid[]) AS b(id)`;
-    return new Map(rows.filter((x) => x.at).map((x) => [x.batch_id, x.at as Date]));
+                 WHERE m.location_id = ${locationId}::uuid AND m.sku_id = k.id)) AS at
+        FROM unnest(${skuIds}::uuid[]) AS k(id)`;
+    return new Map(rows.filter((x) => x.at).map((x) => [x.sku_id, x.at as Date]));
+  }
+
+  /** khóa giao dịch theo vị trí cho tập lô của phiếu kiểm mở (chống hai phiếu cùng thêm một lô) — không khóa hàng nào */
+  private async lockLocation(locationId: string) {
+    await this.tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'stocktake:' + locationId}, 0))`;
+  }
+
+  /** một lô chỉ nằm trên một phiếu kiểm mở (tạm / chờ duyệt) ở mỗi vị trí — chống điều chỉnh trùng */
+  private async assertNoOverlap(locationId: string, batchIds: string[]) {
+    const hit = await this.tx.$queryRaw<{ st: string; b: string }[]>`
+      SELECT s.code AS st, b.code AS b FROM core.stocktake_lines l
+        JOIN core.stocktakes s ON s.id = l.stocktake_id JOIN core.inventory_batches b ON b.id = l.batch_id
+       WHERE s.location_id = ${locationId}::uuid AND s.status IN ('DRAFT', 'PENDING_APPROVAL')
+         AND l.batch_id = ANY(${batchIds}::uuid[])
+       ORDER BY s.code, b.code LIMIT 20`;
+    if (hit.length)
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        `Lô đang nằm trên phiếu kiểm khác chưa xong (${[...new Set(hit.map((x) => x.st))].join(', ')}) — hoàn thành hoặc xóa phiếu đó trước, hoặc chọn mặt hàng khác`,
+        { stocktakes: [...new Set(hit.map((x) => x.st))], batches: hit.map((x) => x.b) },
+      );
+  }
+
+  /** đếm mù: người không thấy tồn sổ không sửa số đã đếm (chặn đếm thử nhiều lần để dò tồn sổ) */
+  private async assertMayRecount(r: Row, ls: LineRow[]) {
+    if (ls.some((l) => l.countedG != null) && !(await this.seesBook(r)))
+      throw new AppError(
+        'ACTION_FORBIDDEN',
+        'Đếm mù: số đã đếm chỉ người duyệt kiểm kê sửa được — nhờ người duyệt hoặc ghi giải trình',
+      );
+  }
+  /** người xem thấy tồn sổ của phiếu: người duyệt / Master, hoặc phiếu không đếm mù */
+  private async seesBook(r: Row) {
+    return !r.blind || (await this.canSeeBook(r.location));
   }
 
   private async bookOf(locationId: string, batchIds: string[]) {
@@ -721,7 +837,8 @@ export class StocktakesService {
 
   private wire(r: Row, seeBook: boolean, group: LineGroup, withLines: boolean) {
     // đếm mù: phiếu còn tạm + người xem chỉ có quyền đếm ⇒ ẩn tồn sổ, lệch, nhóm khớp / lệch
-    const show = seeBook || !r.blind || r.status !== 'DRAFT';
+    // phiếu chờ duyệt vẫn ẩn (bị trả về thì người đếm đếm lại đã biết sổ); hoàn thành / đã hủy mới lộ
+    const show = seeBook || !r.blind || r.status === 'COMPLETED' || r.status === 'CANCELLED';
     const grp = (l: LineRow) => {
       const v = lineVariance(l);
       if (!v) return 'UNCOUNTED' as const;

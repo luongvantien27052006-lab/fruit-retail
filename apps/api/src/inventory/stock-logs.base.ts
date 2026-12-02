@@ -473,16 +473,34 @@ export abstract class StockLogsBase {
       this.tx,
       r.lines.map((l) => l.batchId),
     );
-    // khe tranh chấp: một lượt đếm commit trong lúc ta chờ khóa lô → counted_at ≥ now() của ta, nên phát sinh của ta
-    // (created_at = now() lúc bắt đầu giao dịch) sẽ trông như "trước lúc đếm" và lọt kiểm tra đếm lại → bắt thử lại
-    const raced = await this.tx.$queryRaw<{ n: bigint }[]>`
-      SELECT count(*) AS n FROM core.stocktake_lines l
+    // Lô đã đếm trong một phiếu kiểm còn mở (không phải phiếu kiểm sinh ra phiếu này):
+    //  - phiếu lập SAU lúc đếm: hàng có thể đã rời kệ TRƯỚC lúc đếm (chụp ảnh, lập phiếu sau) ⇒ số đếm đã thiếu sẵn,
+    //    duyệt nữa là trừ hai lần ⇒ chặn: dùng "hủy ngay" trên phiếu kiểm hoặc chờ phiếu kiểm xong;
+    //  - khe tranh chấp: lượt đếm commit trong lúc ta chờ khóa lô ⇒ counted_at ≥ now() của ta, phát sinh của ta
+    //    (created_at = now() đầu giao dịch) sẽ trông như "trước lúc đếm" và lọt kiểm tra đếm lại ⇒ chặn, duyệt lại.
+    //  Phiếu lập TRƯỚC lúc đếm vẫn duyệt được; phiếu kiểm sau đó bị bắt đếm lại (assertNoPriorLogs).
+    //  Phiếu lập sau lúc đếm mà phiếu kiểm đã HOÀN THÀNH sau lúc lập phiếu: sổ đã chốt theo số đếm (có thể đã thiếu
+    //  phần này) ⇒ không bao giờ duyệt được; hàng hỏng thật sau khi phiếu kiểm xong thì xóa phiếu này, lập phiếu mới.
+    const hits = await this.tx.$queryRaw<{ open: boolean }[]>`
+      SELECT s.status <> 'COMPLETED' AS open FROM core.stocktake_lines l
         JOIN core.stocktakes s ON s.id = l.stocktake_id
-       WHERE s.location_id = ${r.locationId}::uuid AND s.status IN ('DRAFT', 'PENDING_APPROVAL')
+       WHERE s.location_id = ${r.locationId}::uuid
          AND s.id IS DISTINCT FROM ${r.stocktake?.id ?? null}::uuid
-         AND l.batch_id = ANY(${r.lines.map((l) => l.batchId)}::uuid[]) AND l.counted_at >= now()`;
-    if (raced[0]?.n)
-      throw new AppError('VERSION_CONFLICT', 'Lô vừa được đếm kiểm kê trong lúc duyệt — vui lòng duyệt lại');
+         AND l.batch_id = ANY(${r.lines.map((l) => l.batchId)}::uuid[]) AND l.counted_at IS NOT NULL
+         AND (
+           (s.status IN ('DRAFT', 'PENDING_APPROVAL') AND (l.counted_at >= now() OR l.counted_at <= ${r.createdAt}))
+           OR (s.status = 'COMPLETED' AND l.counted_at <= ${r.createdAt} AND s.completed_at > ${r.createdAt})
+         )`;
+    if (hits.some((h) => h.open))
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        'Lô đã được đếm trong phiếu kiểm kê đang mở — dùng "hủy ngay" trên phiếu kiểm hoặc chờ phiếu kiểm xong',
+      );
+    if (hits.length)
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        'Phiếu lập sau lúc đếm của một phiếu kiểm kê đã chốt sổ — số đếm có thể đã gồm phần này; xóa phiếu, lập phiếu mới nếu hàng hỏng sau kiểm kê',
+      );
     const bal = await this.tx.stockBalance.findMany({
       where: { locationId: r.locationId, batchId: { in: r.lines.map((l) => l.batchId) } },
       select: { batchId: true, onHandG: true, onHandUnits: true },

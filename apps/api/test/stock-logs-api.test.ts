@@ -372,15 +372,56 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     ok(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }));
     expect(await bal(b)).toBe(7000);
     expect(err(await submit())).toEqual([409, 'INVALID_STATE_TRANSITION']);
-    for (const g of [7001, 7000])
-      st = (
-        await e.master.patch(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}`, {
-          version: st.version,
-          counted_g: g,
-        })
-      ).body as typeof st;
+    // đếm lại đúng số cũ: tồn sổ chụp lại đã đổi ⇒ mốc đếm mới
+    st = (
+      await e.master.patch(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}`, {
+        version: st.version,
+        counted_g: 7000,
+      })
+    ).body as typeof st;
     expect((await submit()).body.status).toBe('COMPLETED');
     expect(await bal(b)).toBe(7000); // không trừ hai lần
+  });
+
+  it('phiếu hủy lập SAU lúc đếm (hàng đã tách trước lúc đếm) không duyệt được khi phiếu kiểm còn mở', async () => {
+    const fig = await sku('Sung');
+    const b = await stock(fig, 10000, 30000);
+    let st = (await e.master.post('/admin/stocktakes', { location_id: shelf, sku_ids: [fig] })).body as {
+      id: string;
+      version: number;
+      lines: { id: string }[];
+    };
+    st = (
+      await e.master.patch(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}`, {
+        version: st.version,
+        counted_g: 7000,
+        explanation: 'Đã tách 3 kg hỏng',
+      })
+    ).body as typeof st;
+    let s = await draft(sm, b, 3000);
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
+    expect(err(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    expect(await bal(b)).toBe(10000);
+    // phiếu kiểm xong ⇒ sổ = 7.000 (số đếm); phiếu hủy lập trong lúc đó vẫn không bao giờ duyệt được
+    const sub = (await e.master.post(`/admin/stocktakes/${st.id}/submit`, { version: st.version })).body as {
+      status: string;
+      version: number;
+    };
+    expect(sub.status).toBe('PENDING_APPROVAL');
+    expect((await sm2.post(`/admin/stocktakes/${st.id}/approve`, { version: sub.version })).body.status).toBe(
+      'COMPLETED',
+    );
+    expect(await bal(b)).toBe(7000);
+    expect(err(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    expect(await bal(b)).toBe(7000); // không trừ hai lần
+    s = ok(await sm2.post(`/admin/spoilages/${s.id}/reject`, { version: s.version, reason: 'Trùng kiểm kê' }));
+    expect((await sm.delete(`/admin/spoilages/${s.id}?version=${s.version}`)).status).toBeLessThan(300);
   });
 
   it('lô chờ giá: tổng giá trị để trống (kể cả gửi lại); cửa hàng trưởng không duyệt, Master duyệt', async () => {

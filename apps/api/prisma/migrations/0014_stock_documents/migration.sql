@@ -578,13 +578,16 @@ BEGIN
         RAISE EXCEPTION 'stocktake_lines: không chuyển dòng sang phiếu khác' USING ERRCODE = '23514';
       END IF;
     END IF;
-    -- mốc đếm do server đặt: đổi số đếm ⇒ mốc mới; xóa số đếm ⇒ xóa mốc
+    -- mốc đếm do server đặt: đổi số đếm / người đếm / tồn sổ chụp ⇒ mốc mới; xóa số đếm ⇒ xóa mốc
     IF TG_OP = 'INSERT' THEN
       NEW.counted_at := CASE WHEN NEW.counted_g IS NULL THEN NULL ELSE now() END;
     ELSIF TG_OP = 'UPDATE' THEN
       IF NEW.counted_g IS NULL THEN
         NEW.counted_at := NULL;
-      ELSIF NEW.counted_g IS DISTINCT FROM OLD.counted_g OR NEW.counted_units IS DISTINCT FROM OLD.counted_units THEN
+      ELSIF NEW.counted_g IS DISTINCT FROM OLD.counted_g OR NEW.counted_units IS DISTINCT FROM OLD.counted_units
+         OR NEW.counted_by IS DISTINCT FROM OLD.counted_by
+         OR NEW.book_g IS DISTINCT FROM OLD.book_g OR NEW.book_units IS DISTINCT FROM OLD.book_units THEN
+        -- đếm lại (người khác, hoặc tồn sổ chụp lại đã đổi) ⇒ mốc mới, kể cả khi số đếm trùng số cũ
         NEW.counted_at := now();
       ELSE
         NEW.counted_at := OLD.counted_at;

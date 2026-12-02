@@ -4,7 +4,7 @@
 > khi tất cả exit code = 0. Module chưa có lệnh → `MISSING`; không bao giờ tạo kết quả xanh giả.
 > Quan hệ hạ nguồn dưới đây là DỰ KIẾN theo SPEC §3.1/§19.1; xác minh bằng quét mã thật từ CP02.
 >
-> Làm mới quan hệ hạ nguồn lần cuối: 2026-11-27 (cổng CP03: quét mã thật — module nền tảng đã có lệnh; module nghiệp vụ còn MISSING).
+> Làm mới quan hệ hạ nguồn lần cuối: 2026-12-02 (cổng CP05: thêm purchasing / sổ kho, thiết bị kho tổng). Trước đó: 2026-11-27 (cổng CP03: quét mã thật — module nền tảng đã có lệnh; module nghiệp vụ còn MISSING).
 
 | Module | Hạ nguồn dự kiến | Lệnh nghiệm thu | TEST-ID liên quan | Commit xanh gần nhất |
 |---|---|---|---|---|
@@ -16,7 +16,8 @@
 | `api: auth, rbac` (auth/, common/access*, scope, approval-limits, rate-limit) | mọi module API, viewer, admin-web, staff_app | `pnpm --filter @fruit/api run test` (auth, pos-auth, customer-auth, rbac, admin-accounts, contract-access, route-access) | TEST-AUTH-001…003, TEST-RBAC-001, TEST-ADMIN-001, TEST-VIEWER-001, TEST-VIEWER-002 | `bfaa2cd` (cổng CP03 SẠCH, 2026-11-27) |
 | `api: audit, outbox, files` (common/mutation, infra/outbox, files/) | mọi module ghi, worker | `pnpm --filter @fruit/api run test` (request-framework, outbox, files, redis-acl) | TEST-API-001, TEST-OUTBOX-001, TEST-FILE-001, TEST-REDISACL-001 | `bfaa2cd` (cổng CP03 SẠCH, 2026-11-27) |
 | `api: catalog, pricing, org, suppliers, imports, labels` (catalog/, org/, imports/, labels/; migration 0009–0011) | inventory, purchasing, pos, push-deals, wholesale, reporting, admin-web, staff_app | `pnpm --filter @fruit/api run test` (catalog-schema, catalog-api, prices-api, org-api, imports-api, labels-api, catalog-dev-load) + `pnpm --filter @fruit/money_weight run test` + cwd `packages/money_weight/dart`: `dart test` | TEST-CATALOG-001/002, TEST-PRICE-001, TEST-ORG-001, TEST-IMPORT-001, TEST-CAT-002, TEST-LABEL-001, TEST-CATLOAD-001 | (cổng CP04 — xem checkpoints/CP04.md) |
-| `api: purchasing` | inventory, reporting | MISSING | TEST-PUR-001…003 | — |
+| `api: purchasing + lõi sổ kho` (purchasing/; migration 0012) — phiếu nhận, chi phí nhập, giá lô, trả nhà cung cấp, tem lô, sổ kho chỉ thêm | inventory (CP06), pos (CP07), wholesale (CP16), reporting (CP10), admin-web, staff_app | `pnpm --filter @fruit/api run test` (purchasing-schema, receipts-api, landed-costs-api, supplier-returns-api, contract-access) + `pnpm --filter @fruit/admin-web build` + `pnpm --filter @fruit/api test:e2e` (purchasing-web) | TEST-PUR-001…007 | (cổng CP05 — xem checkpoints/CP05.md) |
+| `api: thiết bị đặt ở kho tổng` (auth/pos-device, staff-auth, principal, scope; migration 0013) + `staff_app: nhận hàng` | mọi màn staff_app, admin-web (Thiết bị) | `pnpm --filter @fruit/api run test` (warehouse-device, pos-auth, rbac) + cwd `apps/staff_app`: `flutter analyze` + `flutter test` + `pnpm --filter @fruit/api test:e2e` (staff-app, staff-app-receiving — chỉ Windows có Flutter) | TEST-PUR-008, TEST-AUTH-* | (cổng CP05) |
 | `api: inventory` | pos, app-orders, wholesale, push-deals, reporting | MISSING | TEST-INV-001…006 | — |
 | `api: pos` | payments, reporting | MISSING | TEST-POS-001…008, TEST-CORE-001 | — |
 | `api: payments (SePay)` | pos, app-orders, wholesale, reporting | MISSING | TEST-PAY-001…003 | — |

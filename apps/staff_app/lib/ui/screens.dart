@@ -386,17 +386,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               Text(
-                'Mã NV ${staff?.staffCode ?? ''} · ${c.identity?.name ?? ''}',
+                'Mã nhân viên ${staff?.staffCode ?? ''} · ${c.identity?.name ?? ''}',
               ),
               const SizedBox(height: 16),
               Text(
                 c.session?.warehouseId != null
                     ? 'Máy đặt ở kho tổng: nhận hàng từ nhà cung cấp.'
                     : switch (c.identity?.mode) {
-                        StaffMode.counter => 'Màn bán hàng có ở CP07.',
+                        StaffMode.counter => 'Màn bán hàng sẽ có ở bản sau.',
                         StaffMode.tablet =>
-                          'Soạn đơn, kiểm kho có ở CP06/CP14.',
-                        StaffMode.shipper => 'Danh sách giao hàng có ở CP15.',
+                          'Soạn đơn, kiểm kho sẽ có ở bản sau.',
+                        StaffMode.shipper =>
+                          'Danh sách giao hàng sẽ có ở bản sau.',
                         null => '',
                       },
               ),

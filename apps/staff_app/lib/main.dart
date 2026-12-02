@@ -42,6 +42,19 @@ class StaffApp extends StatefulWidget {
 class _StaffAppState extends State<StaffApp> {
   late final AppLifecycleListener _life;
 
+  /// màn đã mở chồng lên (nhận hàng…) phải đóng khi rời trạng thái làm việc — khóa màn hình / mất phiên / máy bị thu hồi
+  /// (review flutter lát 6b B1: phiếu nhận không được còn hiện, màn đăng nhập không bị che)
+  final _nav = GlobalKey<NavigatorState>();
+  Stage? _lastStage;
+
+  void _onStage() {
+    final st = widget.controller.stage;
+    if (_lastStage == Stage.home && st != Stage.home) {
+      _nav.currentState?.popUntil((r) => r.isFirst);
+    }
+    _lastStage = st;
+  }
+
   bool _onKey(KeyEvent _) {
     widget.controller.touch();
     return false; // không nuốt phím
@@ -52,11 +65,14 @@ class _StaffAppState extends State<StaffApp> {
     super.initState();
     HardwareKeyboard.instance.addHandler(_onKey);
     _life = AppLifecycleListener(onResume: widget.controller.resumed);
+    _lastStage = widget.controller.stage;
+    widget.controller.addListener(_onStage);
   }
 
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
+    widget.controller.removeListener(_onStage);
     _life.dispose();
     super.dispose();
   }
@@ -66,6 +82,7 @@ class _StaffAppState extends State<StaffApp> {
     final controller = widget.controller;
     const seed = Color(0xFF2F7D4F);
     return MaterialApp(
+      navigatorKey: _nav,
       title: 'Ứng dụng nhân viên',
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: seed),
       darkTheme: ThemeData(

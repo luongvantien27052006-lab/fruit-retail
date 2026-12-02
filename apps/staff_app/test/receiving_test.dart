@@ -276,6 +276,14 @@ void main() {
       await t.ensureVisible(find.byKey(const Key('rcv_complete')));
       await t.tap(find.byKey(const Key('rcv_complete')));
       await t.pumpAndSettle();
+      // hỏi lại trước khi hoàn thành; bấm Chưa ⇒ không gửi
+      await t.tap(find.byKey(const Key('rcv_complete_no')));
+      await t.pumpAndSettle();
+      expect(rcv.receipt!['status'], 'DRAFT');
+      await t.tap(find.byKey(const Key('rcv_complete')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('rcv_complete_yes')));
+      await t.pumpAndSettle();
       expect(find.textContaining('Mã lô: B261202-1'), findsOneWidget);
       expect(find.text('Phiếu PN261202-1 — Hoàn thành'), findsOneWidget);
       expect(find.byKey(const Key('rcv_add')), findsNothing);
@@ -320,6 +328,41 @@ void main() {
       expect(find.text('Chưa có dòng hàng'), findsOneWidget);
       await c.lock(); // dọn đồng hồ tự khóa trước khi test kết thúc
       await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'đang ở phiếu nhận mà khóa màn hình ⇒ đóng hết màn nhận hàng, hiện màn đăng nhập; chọn loại thùng mà không ghi số thùng ⇒ báo',
+    (t) async {
+      final c = await home(t);
+      await t.tap(find.byKey(const Key('open_receiving')));
+      await t.pumpAndSettle();
+      await choose(t, const Key('rcv_supplier'), 'N1 — Vườn nho Ninh Thuận');
+      await choose(t, const Key('rcv_location'), 'LANH — Kho lạnh');
+      await t.tap(find.byKey(const Key('rcv_create')));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('rcv_sku_q')), 'nho');
+      await t.tap(find.byKey(const Key('rcv_sku_search')));
+      await t.pumpAndSettle();
+      await choose(t, const Key('rcv_container_0'), 'Thùng 5 kg — bì 200 gam');
+      await t.enterText(find.byKey(const Key('rcv_gross')), '15220');
+      await t.pumpAndSettle();
+      // xem trước: chưa ghi số thùng ⇒ tịnh = cả bì; thêm dòng ⇒ báo phải ghi số thùng, không gửi
+      expect(find.textContaining('Tịnh ≈ 15,22 kg'), findsOneWidget);
+      await t.ensureVisible(find.byKey(const Key('rcv_add')));
+      await t.tap(find.byKey(const Key('rcv_add')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('ghi số thùng'), findsOneWidget);
+      expect(rcv.receipt!['lines'], isEmpty);
+      await t.enterText(find.byKey(const Key('rcv_crates')), '3');
+      await t.pumpAndSettle();
+      expect(find.textContaining('Tịnh ≈ 14,62 kg'), findsOneWidget);
+      // khóa màn hình (hết giờ / bấm khóa) ⇒ màn nhận hàng đóng, phiếu không còn hiện
+      await c.lock();
+      await t.pumpAndSettle();
+      expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
+      expect(find.byKey(const Key('rcv_add')), findsNothing);
+      expect(find.byKey(const Key('rcv_create')), findsNothing);
     },
   );
 

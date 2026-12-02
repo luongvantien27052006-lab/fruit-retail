@@ -240,7 +240,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
   String _qc = 'PASS';
   int? _ripeness;
   final _q = TextEditingController();
-  final _crates = TextEditingController(text: '0');
+  final _crates = TextEditingController();
   final _gross = TextEditingController();
   final _units = TextEditingController();
   final _rejectG = TextEditingController();
@@ -283,10 +283,15 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
         setState(() {
           _r = r;
           _containers = ct;
+          _error = null;
         });
       }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Không đọc được dữ liệu phiếu — thử lại');
+      }
     }
   }
 
@@ -323,18 +328,25 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     }
   }
 
+  int _searchSeq = 0;
+
   Future<void> _search() async {
     final q = _q.text.trim();
     if (q.isEmpty) return;
+    final my = ++_searchSeq;
     try {
       final r = await api.items(
         '/admin/skus?q=${Uri.encodeQueryComponent(q)}&limit=20',
       );
-      if (mounted) {
+      if (mounted && my == _searchSeq) {
         setState(() {
+          // combo / dịch vụ không nhận hàng từ nhà cung cấp
           _found = r
               .where(
-                (s) => s['archived_at'] == null && s['stock_base'] != 'NONE',
+                (s) =>
+                    s['archived_at'] == null &&
+                    s['stock_base'] != 'NONE' &&
+                    s['sale_unit_type'] != 'BUNDLE',
               )
               .toList();
           _sku = _found.length == 1 ? _found.first : null;
@@ -343,6 +355,18 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
+  }
+
+  /// "Tịnh ≈ 14,62 kg (cả bì 15,22 kg − 3 thùng × 200 gam)" — null khi chưa có cân
+  String? _netPreview() {
+    final gross = _int(_gross);
+    if (gross == null) return null;
+    final crates = _int(_crates) ?? 0;
+    final c = _containers.where((x) => x['id'] == _container);
+    final tare = c.isEmpty ? 0 : (c.first['tare_g'] as num).toInt();
+    final net = gross - crates * tare;
+    if (net < 0) return 'Cả bì nhỏ hơn số thùng × bì — kiểm lại số cân';
+    return 'Tịnh ≈ ${grams(net)} (cả bì ${grams(gross)} − $crates thùng × ${grams(tare)})';
   }
 
   int? _int(TextEditingController t) {
@@ -365,10 +389,20 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
       );
       return;
     }
+    // chọn loại thùng mà không ghi số thùng ⇒ bì bị tính là hàng; ghi số thùng mà không chọn loại ⇒ bì 0 (review 6b I1)
+    final crates = _int(_crates) ?? 0;
+    if (_container != null && crates <= 0) {
+      setState(() => _error = 'Đã chọn loại thùng — ghi số thùng để trừ bì');
+      return;
+    }
+    if (_container == null && crates > 0) {
+      setState(() => _error = 'Ghi số thùng thì chọn loại thùng để trừ bì');
+      return;
+    }
     final line = <String, Object?>{
       'sku_id': _sku!['id'],
       'container_type_id': _container,
-      'containers': _int(_crates) ?? 0,
+      'containers': crates,
       if (_int(_gross) != null) 'gross_g': _int(_gross),
       if (_int(_units) != null) 'units': _int(_units),
       if (_ripeness != null) 'ripeness_stage': _ripeness,
@@ -383,14 +417,22 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
         'version': r['version'],
         'line': line,
       });
-      // dòng mới ⇒ ô nhập trống lại
-      for (final t in [_gross, _units, _rejectG, _rejectU, _reason]) {
-        t.clear();
+      // dòng mới ⇒ ô nhập trống lại (chỉ khi màn còn mở — ô nhập đã bị hủy nếu người dùng rời màn)
+      if (mounted) {
+        for (final t in [
+          _crates,
+          _gross,
+          _units,
+          _rejectG,
+          _rejectU,
+          _reason,
+        ]) {
+          t.clear();
+        }
+        _qc = 'PASS';
+        _ripeness = null;
+        _formRev++;
       }
-      _crates.text = '0';
-      _qc = 'PASS';
-      _ripeness = null;
-      _formRev++;
       return x;
     }, 'Đã thêm dòng');
   }
@@ -412,7 +454,19 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
       body: SafeArea(
         child: r == null
             ? Center(
-                child: _error != null
+                child: _error != null && _r == null
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_error!, key: const Key('rcv_error')),
+                          TextButton(
+                            key: const Key('rcv_retry'),
+                            onPressed: _load,
+                            child: const Text('Thử lại'),
+                          ),
+                        ],
+                      )
+                    : _error != null
                     ? Text(_error!, key: const Key('rcv_error'))
                     : const CircularProgressIndicator(),
               )
@@ -529,22 +583,27 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                       key: const Key('rcv_crates'),
                       controller: _crates,
                       keyboardType: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(labelText: 'Số thùng'),
                     ),
                     TextField(
                       key: const Key('rcv_gross'),
                       controller: _gross,
                       keyboardType: TextInputType.number,
+                      onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(
-                        labelText: 'Cân cả bì (gam) — đọc số trên cân bàn',
+                        labelText:
+                            'Cân cả bì (gam, ví dụ 15220) — đọc số trên cân bàn',
                       ),
                     ),
                     TextField(
                       key: const Key('rcv_units'),
                       controller: _units,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Số quả / cái đếm được (hàng đếm bắt buộc)',
+                      decoration: InputDecoration(
+                        labelText: _sku?['stock_base'] == 'COUNT'
+                            ? 'Số quả / cái đếm được (bắt buộc với mặt hàng này)'
+                            : 'Số quả / cái đếm được (nếu có)',
                       ),
                     ),
                     DropdownButtonFormField<int?>(
@@ -604,6 +663,9 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                         ),
                       ),
                     const SizedBox(height: 8),
+                    // xem trước khối lượng tịnh trước khi thêm (bắt sai bì / quên số thùng — review 6b I1)
+                    if (_netPreview() != null)
+                      Text(_netPreview()!, key: const Key('rcv_net_preview')),
                     OutlinedButton(
                       key: const Key('rcv_add'),
                       onPressed: _busy ? null : _addLine,
@@ -614,14 +676,42 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                       key: const Key('rcv_complete'),
                       onPressed: _busy || lines.isEmpty
                           ? null
-                          : () => _act(
-                              () => api.call(
-                                'POST',
-                                '/admin/receipts/${widget.id}/complete',
-                                {'version': r['version']},
-                              ),
-                              'Đã hoàn thành phiếu — ghi mã lô lên thùng',
-                            ),
+                          : () async {
+                              // hoàn thành không quay lại được (chỉ Master Admin hủy) ⇒ hỏi lại
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (d) => AlertDialog(
+                                  title: const Text('Hoàn thành phiếu?'),
+                                  content: Text(
+                                    'Tạo ${lines.where((l) => l['qc_result'] != 'FAIL').length} lô và ghi nhập kho. '
+                                    'Sau khi hoàn thành không sửa được; chỉ Master Admin hủy được.',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      key: const Key('rcv_complete_no'),
+                                      onPressed: () =>
+                                          Navigator.of(d).pop(false),
+                                      child: const Text('Chưa'),
+                                    ),
+                                    FilledButton(
+                                      key: const Key('rcv_complete_yes'),
+                                      onPressed: () =>
+                                          Navigator.of(d).pop(true),
+                                      child: const Text('Hoàn thành'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (ok != true) return;
+                              await _act(
+                                () => api.call(
+                                  'POST',
+                                  '/admin/receipts/${widget.id}/complete',
+                                  {'version': r['version']},
+                                ),
+                                'Đã hoàn thành phiếu — ghi mã lô lên thùng',
+                              );
+                            },
                       child: const Text(
                         'Hoàn thành phiếu (tạo lô, ghi nhập kho)',
                       ),

@@ -126,6 +126,8 @@ void main() {
 
         await t.ensureVisible(find.byKey(const Key('rcv_complete')));
         await t.tap(find.byKey(const Key('rcv_complete')));
+        await _until(t, find.byKey(const Key('rcv_complete_yes')));
+        await t.tap(find.byKey(const Key('rcv_complete_yes')));
         await _until(t, find.textContaining('Mã lô: B'));
         final text =
             find.textContaining('Mã lô: B').evaluate().first.widget as Text;

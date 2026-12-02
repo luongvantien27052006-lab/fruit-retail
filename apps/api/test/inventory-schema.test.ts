@@ -96,7 +96,7 @@ describe('0014_stock_documents', () => {
     const l = await tline(t, b);
     await setT(t, `status = 'PICKING'`);
     await app(`UPDATE core.transfer_lines SET shipped_g = 2950, shipped_units = 0 WHERE id = $1`, [l]);
-    await setT(t, `status = 'IN_TRANSIT', shipped_by = $2, shipped_at = '2000-01-01'`, [userId]);
+    await setT(t, `status = 'IN_TRANSIT', shipped_by = $2`, [userId]);
     // đã xuất: không sửa lượng xuất / yêu cầu, không thêm / xóa dòng; chỉ ghi lượng nhận
     await expect(app(`UPDATE core.transfer_lines SET shipped_g = 1 WHERE id = $1`, [l])).rejects.toThrow(
       /chỉ ghi lượng nhận/,
@@ -274,16 +274,19 @@ describe('0014_stock_documents', () => {
     await docs[0]!.insert(d);
     const l = id();
     await app(
-      `INSERT INTO core.stocktake_lines (id, stocktake_id, batch_id, sku_id, book_g, counted_g, counted_units, counted_at)
-       VALUES ($1, $2, $3, $4, 1000, 980, 0, '2000-01-01')`,
-      [l, d, b, skuId],
+      `INSERT INTO core.stocktake_lines (id, stocktake_id, batch_id, sku_id, book_g, counted_g, counted_units, counted_by, counted_at)
+       VALUES ($1, $2, $3, $4, 1000, 980, 0, $5, '2000-01-01')`,
+      [l, d, b, skuId, userId],
     );
     const [x] = await app(
       `SELECT counted_at > now() - interval '1 minute' AS now FROM core.stocktake_lines WHERE id = $1`,
       [l],
     );
     expect(x).toEqual({ now: true });
-    await app(`UPDATE core.stocktake_lines SET counted_g = NULL, counted_units = NULL WHERE id = $1`, [l]);
+    await app(
+      `UPDATE core.stocktake_lines SET counted_g = NULL, counted_units = NULL, counted_by = NULL WHERE id = $1`,
+      [l],
+    );
     const [y] = await app(`SELECT counted_at FROM core.stocktake_lines WHERE id = $1`, [l]);
     expect(y).toEqual({ counted_at: null });
     await expect(
@@ -348,6 +351,74 @@ describe('0014_stock_documents', () => {
     const t = await transfer();
     await link('transfer', t);
     await expect(link('transfer', id())).rejects.toThrow(/không tồn tại/);
+  });
+
+  it('review lát 1: chờ duyệt phải có người duyệt; mốc / người thực hiện / tổng không sửa lại được', async () => {
+    const k = docs[1]!;
+    const d = id();
+    await k.insert(d);
+    await k.line(d, await batch());
+    await app(`UPDATE core.spoilage_logs SET total_value = 700000, status = 'PENDING_APPROVAL' WHERE id = $1`, [d]);
+    // I1: tự hoàn thành không người duyệt
+    await expect(
+      app(`UPDATE core.spoilage_logs SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [d, userId]),
+    ).rejects.toThrow(/phải có người duyệt/);
+    await expect(app(`UPDATE core.spoilage_logs SET total_value = 1 WHERE id = $1`, [d])).rejects.toThrow(/tổng/);
+    await app(`UPDATE core.spoilage_logs SET status = 'COMPLETED', approved_by = $2, completed_by = $2 WHERE id = $1`, [
+      d,
+      approverId,
+    ]);
+    // I2: mốc thời gian không có quyền cột; I3: tổng đã chốt
+    await expect(app(`UPDATE core.spoilage_logs SET completed_at = '2020-01-01' WHERE id = $1`, [d])).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(app(`UPDATE core.spoilage_logs SET total_value = 1 WHERE id = $1`, [d])).rejects.toThrow(/tổng/);
+    await expect(app(`UPDATE core.spoilage_logs SET completed_by = $2 WHERE id = $1`, [d, userId])).rejects.toThrow(
+      /chỉ ghi lúc hoàn thành/,
+    );
+    // điều chuyển: người xuất / mốc xuất không sửa lại được
+    const t = await transfer();
+    await setT(t, `status = 'PICKING'`);
+    await setT(t, `status = 'IN_TRANSIT', shipped_by = $2`, [userId]);
+    await expect(setT(t, `shipped_at = '2020-01-01'`)).rejects.toThrow(/permission denied/);
+    await expect(setT(t, `shipped_by = $2`, [approverId])).rejects.toThrow(/người xuất/);
+    await setT(t, `status = 'RECEIVED', received_by = $2`, [userId]);
+    await expect(setT(t, `received_by = $2`, [approverId])).rejects.toThrow(/người nhận/);
+  });
+
+  it('review lát 1: xóa phiếu kiểm tạm có phiếu hủy liên kết ⇒ phiếu hủy mất liên kết; ảnh gắn theo dòng', async () => {
+    const st = id();
+    await docs[0]!.insert(st);
+    const sp = id();
+    await app(
+      `INSERT INTO core.spoilage_logs (id, code, location_id, stocktake_id, reason_code, created_by) VALUES ($1, $2, $3, $4, 'ROTTEN', $5)`,
+      [sp, `HH261202-${++seq}`, storeLoc, st, userId],
+    );
+    await app(`DELETE FROM core.stocktakes WHERE id = $1`, [st]);
+    expect(await app(`SELECT stocktake_id FROM core.spoilage_logs WHERE id = $1`, [sp])).toEqual([
+      { stocktake_id: null },
+    ]);
+    const l = id();
+    await app(
+      `INSERT INTO core.spoilage_lines (id, spoilage_id, batch_id, sku_id, qty_g) VALUES ($1, $2, $3, $4, 500)`,
+      [l, sp, await batch(), skuId],
+    );
+    const f = id();
+    await db.q(
+      `INSERT INTO core.files (id, kind, mime, storage_key, declared_bytes, declared_sha256, created_by)
+       VALUES ($1, 'IMPORT', 'image/jpeg', $2, 10, $3, $4)`,
+      [f, `k/${f}`, randomBytes(32), userId],
+    );
+    await app(
+      `INSERT INTO core.file_links (owner_type, owner_id, file_id, role) VALUES ('spoilage_line', $1, $2, 'GOODS')`,
+      [l, f],
+    );
+    await expect(
+      app(
+        `INSERT INTO core.file_links (owner_type, owner_id, file_id, role) VALUES ('stocktake_line', $1, $2, 'GOODS')`,
+        [id(), f],
+      ),
+    ).rejects.toThrow(/không tồn tại/);
   });
 
   it('đối soát sổ kho: khớp ⇒ rỗng (app_rw chạy được)', async () => {

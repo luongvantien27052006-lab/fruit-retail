@@ -355,7 +355,7 @@ ALTER TABLE core.stocktake_lines
   ADD CONSTRAINT stocktake_lines_counted CHECK ((counted_g IS NULL) = (counted_units IS NULL) AND COALESCE(counted_g, 0) >= 0 AND COALESCE(counted_units, 0) >= 0),
   ADD CONSTRAINT stocktake_lines_spoiled CHECK (spoiled_g >= 0 AND spoiled_units >= 0),
   ADD CONSTRAINT stocktake_lines_explanation CHECK (explanation IS NULL OR length(explanation) <= 1000),
-  ADD CONSTRAINT stocktake_lines_counted_by CHECK ((counted_g IS NULL) = (counted_at IS NULL));
+  ADD CONSTRAINT stocktake_lines_counted_by CHECK ((counted_g IS NULL) = (counted_at IS NULL) AND (counted_g IS NULL) = (counted_by IS NULL));
 
 ALTER TABLE core.spoilage_logs
   ADD CONSTRAINT spoilage_logs_code CHECK (code ~ '^HH[0-9]{6}-[0-9]{1,6}$'),
@@ -423,6 +423,17 @@ BEGIN
   -- nơi xuất / nơi nhận chỉ đổi khi còn phiếu tạm
   IF OLD.status <> 'DRAFT' AND (NEW.from_location_id <> OLD.from_location_id OR NEW.to_location_id <> OLD.to_location_id) THEN
     RAISE EXCEPTION 'transfers: không đổi nơi xuất / nơi nhận sau phiếu tạm' USING ERRCODE = '23514';
+  END IF;
+  -- người thực hiện chỉ ghi đúng lúc chuyển sang bước tương ứng (mốc thời gian: app_rw không có quyền cột — chỉ trigger đặt)
+  IF NEW.shipped_by IS DISTINCT FROM OLD.shipped_by AND NOT (NEW.status = 'IN_TRANSIT' AND OLD.status <> 'IN_TRANSIT') THEN
+    RAISE EXCEPTION 'transfers: người xuất chỉ ghi lúc xuất hàng' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.received_by IS DISTINCT FROM OLD.received_by AND NOT (NEW.status = 'RECEIVED' AND OLD.status <> 'RECEIVED') THEN
+    RAISE EXCEPTION 'transfers: người nhận chỉ ghi lúc nhận hàng' USING ERRCODE = '23514';
+  END IF;
+  IF (NEW.cancelled_by IS DISTINCT FROM OLD.cancelled_by OR NEW.cancel_reason IS DISTINCT FROM OLD.cancel_reason)
+     AND NOT (NEW.status = 'CANCELLED' AND OLD.status <> 'CANCELLED') THEN
+    RAISE EXCEPTION 'transfers: thông tin hủy chỉ ghi lúc hủy' USING ERRCODE = '23514';
   END IF;
   -- mốc do server đặt
   IF NEW.status = 'IN_TRANSIT' AND OLD.status <> 'IN_TRANSIT' THEN NEW.shipped_at := now(); END IF;
@@ -518,8 +529,25 @@ BEGIN
   IF OLD.status <> 'DRAFT' AND (to_jsonb(NEW) - workflow) <> (to_jsonb(OLD) - workflow) THEN
     RAISE EXCEPTION '%: chứng từ đã gửi duyệt / hoàn thành không sửa nội dung được', TG_TABLE_NAME USING ERRCODE = '23514';
   END IF;
-  IF OLD.status = 'COMPLETED' AND (NEW.approved_by IS DISTINCT FROM OLD.approved_by OR NEW.completed_by IS DISTINCT FROM OLD.completed_by) THEN
-    RAISE EXCEPTION '%: không đổi người duyệt / hoàn thành sau khi hoàn thành', TG_TABLE_NAME USING ERRCODE = '23514';
+  -- phiếu đã gửi duyệt chỉ hoàn thành khi có người duyệt (FR-INV-14, T22)
+  IF OLD.status = 'PENDING_APPROVAL' AND NEW.status = 'COMPLETED' AND NEW.approved_by IS NULL THEN
+    RAISE EXCEPTION '%: phiếu chờ duyệt phải có người duyệt', TG_TABLE_NAME USING ERRCODE = '23514';
+  END IF;
+  -- người duyệt / hoàn thành chỉ ghi lúc chuyển sang hoàn thành; thông tin hủy chỉ ghi lúc hủy
+  IF (NEW.approved_by IS DISTINCT FROM OLD.approved_by OR NEW.completed_by IS DISTINCT FROM OLD.completed_by)
+     AND NOT (NEW.status = 'COMPLETED' AND OLD.status <> 'COMPLETED') THEN
+    RAISE EXCEPTION '%: người duyệt / hoàn thành chỉ ghi lúc hoàn thành', TG_TABLE_NAME USING ERRCODE = '23514';
+  END IF;
+  IF (NEW.cancelled_by IS DISTINCT FROM OLD.cancelled_by OR NEW.cancel_reason IS DISTINCT FROM OLD.cancel_reason)
+     AND NOT (NEW.status = 'CANCELLED' AND OLD.status <> 'CANCELLED') THEN
+    RAISE EXCEPTION '%: thông tin hủy chỉ ghi lúc hủy', TG_TABLE_NAME USING ERRCODE = '23514';
+  END IF;
+  -- tổng (giá trị lệch / tỷ lệ lệch / tổng giá trị — căn cứ hạn mức duyệt): ngoài phiếu tạm chỉ ghi lúc gửi duyệt / hoàn thành
+  IF OLD.status <> 'DRAFT' AND NOT (NEW.status = 'COMPLETED' AND OLD.status = 'PENDING_APPROVAL')
+     AND (to_jsonb(NEW) -> 'variance_value' IS DISTINCT FROM to_jsonb(OLD) -> 'variance_value'
+       OR to_jsonb(NEW) -> 'variance_bp' IS DISTINCT FROM to_jsonb(OLD) -> 'variance_bp'
+       OR to_jsonb(NEW) -> 'total_value' IS DISTINCT FROM to_jsonb(OLD) -> 'total_value') THEN
+    RAISE EXCEPTION '%: tổng của chứng từ đã gửi duyệt / hoàn thành không sửa được', TG_TABLE_NAME USING ERRCODE = '23514';
   END IF;
   -- mốc do server đặt
   IF NEW.status = 'PENDING_APPROVAL' AND OLD.status <> 'PENDING_APPROVAL' THEN NEW.submitted_at := now(); END IF;
@@ -615,7 +643,8 @@ BEGIN
     END IF;
   END IF;
   IF TG_OP = 'UPDATE' THEN
-    IF NEW.stocktake_id IS DISTINCT FROM OLD.stocktake_id THEN
+    IF NEW.stocktake_id IS DISTINCT FROM OLD.stocktake_id
+       AND NOT (NEW.stocktake_id IS NULL AND NOT EXISTS (SELECT 1 FROM core.stocktakes WHERE id = OLD.stocktake_id)) THEN
       RAISE EXCEPTION 'spoilage_logs: không đổi phiếu kiểm liên kết' USING ERRCODE = '23514';
     END IF;
   END IF;
@@ -628,7 +657,8 @@ CREATE TRIGGER spoilage_stocktake_guard BEFORE INSERT OR UPDATE ON core.spoilage
 ALTER TABLE core.file_links DROP CONSTRAINT file_links_owner;
 ALTER TABLE core.file_links
   ADD CONSTRAINT file_links_owner CHECK (owner_type IN ('goods_receipt', 'goods_receipt_line', 'supplier_return',
-                                                         'transfer', 'stocktake', 'spoilage_log', 'internal_use_log'));
+                                                         'transfer', 'transfer_line', 'stocktake', 'stocktake_line',
+                                                         'spoilage_log', 'spoilage_line', 'internal_use_log'));
 CREATE OR REPLACE FUNCTION core.file_links_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
@@ -646,6 +676,12 @@ BEGIN
     SELECT status::text INTO st FROM core.supplier_returns WHERE id = o_id;
   ELSIF o_type = 'transfer' THEN
     SELECT status::text INTO st FROM core.transfers WHERE id = o_id;
+  ELSIF o_type = 'transfer_line' THEN
+    SELECT t.status::text INTO st FROM core.transfer_lines l JOIN core.transfers t ON t.id = l.transfer_id WHERE l.id = o_id;
+  ELSIF o_type = 'stocktake_line' THEN
+    SELECT k.status::text INTO st FROM core.stocktake_lines l JOIN core.stocktakes k ON k.id = l.stocktake_id WHERE l.id = o_id;
+  ELSIF o_type = 'spoilage_line' THEN
+    SELECT h.status::text INTO st FROM core.spoilage_lines l JOIN core.spoilage_logs h ON h.id = l.spoilage_id WHERE l.id = o_id;
   ELSIF o_type = 'stocktake' THEN
     SELECT status::text INTO st FROM core.stocktakes WHERE id = o_id;
   ELSIF o_type = 'spoilage_log' THEN
@@ -709,25 +745,25 @@ BEGIN
     EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON %s FROM app_rw', t);
   END LOOP;
 END $$;
-GRANT UPDATE (from_location_id, to_location_id, note, expected_at, status, version, updated_at, shipped_at, shipped_by,
-              received_at, received_by, closed_at, cancelled_at, cancelled_by, cancel_reason) ON core.transfers TO app_rw;
+GRANT UPDATE (from_location_id, to_location_id, note, expected_at, status, version, updated_at, shipped_by, received_by,
+              cancelled_by, cancel_reason) ON core.transfers TO app_rw;
 GRANT DELETE ON core.transfers TO app_rw;
 GRANT UPDATE (line_no, requested_g, requested_units, shipped_g, shipped_units, received_g, received_units, variance_reason)
   ON core.transfer_lines TO app_rw;
 GRANT DELETE ON core.transfer_lines TO app_rw;
-GRANT UPDATE (note, blind, variance_value, variance_bp, status, version, updated_at, submitted_at, approved_by, approved_at,
-              completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason) ON core.stocktakes TO app_rw;
+GRANT UPDATE (note, blind, variance_value, variance_bp, status, version, updated_at, approved_by, completed_by, cancelled_by,
+              cancel_reason) ON core.stocktakes TO app_rw;
 GRANT DELETE ON core.stocktakes TO app_rw;
 GRANT UPDATE (book_g, book_units, counted_g, counted_units, spoiled_g, spoiled_units, variance_g, variance_units,
-              variance_value, within_norm, explanation, counted_by, counted_at) ON core.stocktake_lines TO app_rw;
+              variance_value, within_norm, explanation, counted_by) ON core.stocktake_lines TO app_rw;
 GRANT DELETE ON core.stocktake_lines TO app_rw;
-GRANT UPDATE (reason_code, note, total_value, status, version, updated_at, submitted_at, approved_by, approved_at,
-              completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason) ON core.spoilage_logs TO app_rw;
+GRANT UPDATE (reason_code, note, total_value, status, version, updated_at, approved_by, completed_by, cancelled_by,
+              cancel_reason) ON core.spoilage_logs TO app_rw;
 GRANT DELETE ON core.spoilage_logs TO app_rw;
 GRANT UPDATE (qty_g, qty_units, value_amount) ON core.spoilage_lines TO app_rw;
 GRANT DELETE ON core.spoilage_lines TO app_rw;
-GRANT UPDATE (purpose, note, total_value, status, version, updated_at, submitted_at, approved_by, approved_at,
-              completed_at, completed_by, cancelled_at, cancelled_by, cancel_reason) ON core.internal_use_logs TO app_rw;
+GRANT UPDATE (purpose, note, total_value, status, version, updated_at, approved_by, completed_by, cancelled_by,
+              cancel_reason) ON core.internal_use_logs TO app_rw;
 GRANT DELETE ON core.internal_use_logs TO app_rw;
 GRANT UPDATE (qty_g, qty_units, value_amount) ON core.internal_use_lines TO app_rw;
 GRANT DELETE ON core.internal_use_lines TO app_rw;

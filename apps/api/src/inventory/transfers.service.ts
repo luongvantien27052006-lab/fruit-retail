@@ -188,6 +188,7 @@ export class TransfersService {
   async create(b: TransferCreate) {
     const p = this.principal();
     const [from, to] = await this.assertPair(b.from_location_id, b.to_location_id);
+    this.assertFromAllowed(from);
     if (!(await this.has('transfer:create', from)) && !(await this.has('transfer:create', to)))
       throw invalid('Nơi xuất hoặc nơi nhận phải thuộc phạm vi của bạn', { field: 'from_location_id' });
     if ((b.lines?.length ?? 0) > MAX_LINES) throw invalid(`Một phiếu điều chuyển tối đa ${MAX_LINES} dòng`);
@@ -217,6 +218,7 @@ export class TransfersService {
     const toId = b.to_location_id ?? r.toLocationId;
     if (fromId !== r.fromLocationId || toId !== r.toLocationId) {
       const [from, to] = await this.assertPair(fromId, toId);
+      this.assertFromAllowed(from);
       if (!(await this.has('transfer:create', from)) && !(await this.has('transfer:create', to)))
         throw invalid('Nơi xuất hoặc nơi nhận phải thuộc phạm vi của bạn', { field: 'from_location_id' });
       if (fromId !== r.fromLocationId && r.lines.length)
@@ -722,10 +724,16 @@ export class TransfersService {
     };
   }
 
+  /** cửa hàng không tự trả hàng (Tiến chốt 2026-12-02): phiếu có nơi xuất là cửa hàng chỉ Master tạo / đổi */
+  private assertFromAllowed(from: Loc) {
+    if (from.storeId && !this.isMaster())
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được tạo phiếu xuất hàng từ cửa hàng');
+  }
+
   /** soạn / xuất / hủy trước khi nhận: quyền xuất ở nơi xuất; xuất TỪ cửa hàng chỉ Master (Tiến chốt 2026-12-02) */
   private async requireShip(r: { fromLocation: Loc }) {
     if (r.fromLocation.storeId && !this.isMaster())
-      throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được xuất hàng từ cửa hàng');
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được soạn / xuất / hủy phiếu xuất từ cửa hàng');
     if (!(await this.has('transfer:ship', r.fromLocation)))
       throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền soạn / xuất / hủy ở nơi xuất');
   }

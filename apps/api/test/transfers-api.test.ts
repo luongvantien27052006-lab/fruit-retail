@@ -382,21 +382,37 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     );
     expect(recv).toEqual([{ v: 28500 }]); // 30.000đ/kg × 0,95 kg — giá lúc xuất, không phải giá mới
   });
-  it('xuất từ cửa hàng chỉ Master — cửa hàng được cấp riêng quyền xuất vẫn bị chặn', async () => {
+  it('xuất từ cửa hàng chỉ Master — cửa hàng được cấp riêng quyền xuất vẫn bị chặn tạo / soạn / hủy', async () => {
     const sx = await e.storeManager({ grants: ['transfer:ship'] });
     const loc = randomUUID();
     await e.db.q(`INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'SHELF', 'KE', 'Kệ')`, [
       loc,
       sx.storeId,
     ]);
-    const t = await sx.post('/admin/transfers', { from_location_id: loc, to_location_id: whLoc });
+    expect(err(await sx.post('/admin/transfers', { from_location_id: loc, to_location_id: whLoc }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    // Master tạo phiếu trả từ cửa hàng; cửa hàng vẫn không soạn / hủy được
+    const t = await e.master.post('/admin/transfers', { from_location_id: loc, to_location_id: whLoc });
     expect(t.status).toBe(201);
-    expect(
-      err(await sx.post(`/admin/transfers/${t.body.id as string}/start-picking`, { version: t.body.version })),
-    ).toEqual([403, 'ACTION_FORBIDDEN']);
+    const id = t.body.id as string;
+    expect(err(await sx.post(`/admin/transfers/${id}/start-picking`, { version: t.body.version }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    expect(err(await sx.post(`/admin/transfers/${id}/cancel`, { version: t.body.version, reason: 'Thử hủy' }))).toEqual(
+      [403, 'ACTION_FORBIDDEN'],
+    );
+    // phiếu kho → cửa hàng: cửa hàng không đổi nơi xuất thành chính mình
+    const r = await request(100);
     expect(
       err(
-        await sx.post(`/admin/transfers/${t.body.id as string}/cancel`, { version: t.body.version, reason: 'Thử hủy' }),
+        await sm.patch(`/admin/transfers/${r.id}`, {
+          version: r.version,
+          from_location_id: shelf,
+          to_location_id: whLoc,
+        }),
       ),
     ).toEqual([403, 'ACTION_FORBIDDEN']);
   });

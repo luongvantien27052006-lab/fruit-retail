@@ -11,6 +11,7 @@ import { escapeLike, stockBase, type SaleUnitType } from '../catalog/catalog-rul
 import type { Prisma } from '../generated/prisma/client';
 import { nextCodes, purchasingWrite, vnDay } from './purchasing-db';
 import { ReceiptsService } from './receipts.service';
+import { syncBatchStatus } from '../inventory/stock-ledger';
 
 export interface ReturnLineInput {
   batch_id: string;
@@ -286,6 +287,7 @@ export class SupplierReturnsService {
       });
     }
     for (const m of moves) await purchasingWrite(() => this.tx.stockMovement.create({ data: m }));
+    await syncBatchStatus(this.tx, batchIds); // trả hết ⇒ lô hết hàng (CP06 lát 2)
     await this.tx.supplierReturn.update({
       where: { id },
       data: { status: 'COMPLETED', completedBy: p.userId, version: { increment: 1 } },
@@ -332,6 +334,7 @@ export class SupplierReturnsService {
           },
         }),
       );
+    await syncBatchStatus(this.tx, batchIds); // hàng quay lại ⇒ mở lại lô
     await this.tx.supplierReturn.update({
       where: { id },
       data: { status: 'CANCELLED', cancelledBy: p.userId, cancelReason: reason, version: { increment: 1 } },

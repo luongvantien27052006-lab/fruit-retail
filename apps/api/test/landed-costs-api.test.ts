@@ -370,4 +370,35 @@ describe('Giá nhập + chi phí nhập (CP05 lát 3)', () => {
     );
     expect(sum).toEqual({ s: 0 });
   });
+
+  it('sửa giá lô đã bán: người không phải Master (có quyền sửa giá lô theo cửa hàng) ⇒ 403 kể cả khi trong phạm vi', async () => {
+    const sm = await e.storeManager({ grants: ['batch:cost_write'] });
+    const loc = randomUUID();
+    await e.db.q(
+      `INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'STORAGE', 'KHO', 'Kho')`,
+      [loc, sm.storeId],
+    );
+    const r = (
+      await e.master.post('/admin/receipts', {
+        supplier_id: supplierId,
+        location_id: loc,
+        lines: [line(4000, { invoice_price_per_kg: 30000 })],
+      })
+    ).body as Body;
+    const d = (await complete(r)).body as Body;
+    const b = d.lines[0]?.batch?.id as string;
+    await e.db.q(
+      `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, cost_amount,
+         source_type, source_id, created_by)
+       VALUES ($1, current_date, $2, $3, $4, 'SALE_POS', -500, -15000, 'sale', $5, $6)`,
+      [randomUUID(), loc, b, grape, randomUUID(), e.masterId],
+    );
+    const [v] = await e.db.q(`SELECT version FROM core.inventory_batches WHERE id = $1`, [b]);
+    const x = await sm.post(`/admin/batches/${b}/cost`, {
+      version: v?.['version'],
+      invoice_amount: 130000,
+      reason: 'Sửa giá',
+    });
+    expect(err(x)).toEqual([403, 'ACTION_FORBIDDEN']);
+  });
 });

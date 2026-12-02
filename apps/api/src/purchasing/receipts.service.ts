@@ -319,8 +319,9 @@ export class ReceiptsService {
 
   async addLine(id: string, version: number, l: LineInput) {
     const before = await this.lockDraft(id, version);
-    if (before.lines.length >= MAX_LINES) throw invalid(`Một phiếu tối đa ${MAX_LINES} dòng`);
     const lineNo = before.lines.reduce((m, x) => Math.max(m, x.lineNo), 0) + 1;
+    // số dòng DB giới hạn 1–500 (xóa rồi thêm có thể vượt dù số dòng < 500 — review cổng M5)
+    if (before.lines.length >= MAX_LINES || lineNo > MAX_LINES) throw invalid(`Một phiếu tối đa ${MAX_LINES} dòng`);
     if (PRICE_FIELDS.some((k) => l[k] != null)) this.assertPriceWrite();
     const data = await this.lineData(l, true, vnDay(before.receivedAt));
     await this.tx.goodsReceiptLine.create({
@@ -571,7 +572,10 @@ export class ReceiptsService {
         WHERE b.id = ANY(${batchIds}::uuid[])
           AND (EXISTS (SELECT 1 FROM core.stock_movements m
                         WHERE m.batch_id = b.id AND NOT (m.source_type = 'goods_receipt' AND m.source_id = ${id}::uuid)
-                          AND m.source_type <> 'batch_cost')
+                          AND m.source_type <> 'batch_cost'
+                          -- cặp phát sinh đã đảo (phiếu trả / chứng từ khác đã hủy) không còn là "xuất tiếp" (review cổng M1)
+                          AND m.reversal_of_id IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM core.stock_movements r WHERE r.reversal_of_id = m.id))
                -- phiếu trả đã hủy không chặn (phiếu tạm vẫn chặn — đang định trả lô này)
                OR EXISTS (SELECT 1 FROM core.supplier_return_lines s JOIN core.supplier_returns sr ON sr.id = s.return_id
                            WHERE s.batch_id = b.id AND sr.status <> 'CANCELLED'))
@@ -654,7 +658,13 @@ export class ReceiptsService {
     // chống ghi trùng (bấm hai lần / gửi lại khi mất mạng): id khoản do máy khách sinh — đã có thì trả kết quả cũ
     const dup = await this.tx.landedCostEntry.findUnique({ where: { id: b.entry_id } });
     if (dup) {
-      if (dup.receiptId !== id || dup.typeCode !== b.type_code || dup.amount !== BigInt(b.amount))
+      if (
+        dup.receiptId !== id ||
+        dup.typeCode !== b.type_code ||
+        dup.amount !== BigInt(b.amount) ||
+        (b.method !== undefined && dup.method !== b.method) ||
+        (b.payer !== undefined && dup.payer !== b.payer)
+      )
         throw new AppError('IDEMPOTENCY_CONFLICT', 'Mã khoản chi phí đã dùng cho nội dung khác');
       await this.ao.recordAudit({
         action: 'goods_receipt.cost_add_replay',

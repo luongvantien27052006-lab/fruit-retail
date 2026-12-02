@@ -329,8 +329,8 @@ chưa có lệnh của Tiến.
 
 ### 6.2. Thứ tự khóa toàn cục (tránh deadlock)
 chứng từ gốc (đơn / phiếu) → `payments` → `push_deals` → `push_deal_zones` → `push_deal_customer_usage` →
-`stock_availability` → `stock_balances` (location_id, batch_id tăng dần) → `stock_reservations` → số dư
-(`wholesale_customers`, `shippers`) → `inventory_batches` (đổi status) → `code_sequences` **cuối cùng**.
+`stock_availability` → `inventory_batches` (FOR UPDATE id tăng dần — hủy chứng từ, sửa giá lô, phiếu trả; CP05) → `stock_balances`
+(location_id, batch_id tăng dần) → `stock_reservations` → số dư (`wholesale_customers`, `shippers`) → `code_sequences` **cuối cùng**.
 Thiết bị (CP05 lát 6a): kích hoạt máy khóa `pos_devices` (FOR UPDATE) → `stores` / `warehouses` (FOR SHARE) → `registers`; lưu trữ cửa hàng / kho tổng khóa dòng của nó (FOR NO KEY UPDATE) rồi đếm máy ACTIVE.
 Sổ kho (CP05, review database lát 2): mọi INSERT `stock_movements` / `supplier_return_lines` lấy ngầm `FOR KEY SHARE` trên
 `inventory_batches` (khóa ngoại) TRƯỚC khi trigger chạm `stock_balances` ⇒ luồng cần **khóa lô `FOR UPDATE`** (hủy chứng

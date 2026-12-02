@@ -262,4 +262,27 @@ describe('Trả hàng nhà cung cấp + tem lô (CP05 lát 4)', () => {
     const sm = await e.storeManager();
     expect(err(await sm.post('/admin/batch-labels', { batch_ids: [batch] }))).toEqual([404, 'RESOURCE_NOT_FOUND']);
   });
+
+  it('phiếu trả đã hủy không còn chặn hủy phiếu nhận (cặp phát sinh đã đảo)', async () => {
+    const b = await receiveBatch(supplierId, false);
+    const [rc] = await e.db.q(
+      `SELECT r.id, r.version FROM core.goods_receipts r JOIN core.goods_receipt_lines l ON l.receipt_id = r.id
+         JOIN core.inventory_batches x ON x.receipt_line_id = l.id WHERE x.id = $1`,
+      [b],
+    );
+    const ret = (await create([{ batch_id: b, qty_g: 1000 }])).body as Ret;
+    const done = (await e.master.post(`/admin/supplier-returns/${ret.id}/complete`, { version: ret.version }))
+      .body as Ret;
+    const c = await e.master.post(`/admin/supplier-returns/${ret.id}/cancel`, {
+      version: done.version,
+      reason: 'Trả nhầm',
+    });
+    expect(c.status).toBe(200);
+    const cancel = await e.master.post(`/admin/receipts/${rc?.['id']}/cancel`, {
+      version: rc?.['version'],
+      reason: 'Nhập nhầm',
+    });
+    expect(cancel.status).toBe(200);
+    expect(await balance(b)).toBe(0);
+  });
 });

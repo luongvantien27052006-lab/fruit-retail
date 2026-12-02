@@ -96,11 +96,27 @@ class _ReceivingStartScreenState extends State<ReceivingStartScreen> {
         _suppliers = r[0].where((s) => s['archived_at'] == null).toList();
         _locations = r[1].where((l) => l['type'] != 'IN_TRANSIT').toList();
         _drafts = r[2];
+        _loadFailed = false;
       });
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _loadFailed = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = 'Không tải được danh sách nhà cung cấp / vị trí — thử lại';
+          _loadFailed = true;
+        });
+      }
     }
   }
+
+  /// tải lỗi ⇒ hiện nút "Thử lại" (review flutter 6b vòng 2)
+  bool _loadFailed = false;
 
   Future<void> _create() async {
     if (_busy) return;
@@ -145,6 +161,15 @@ class _ReceivingStartScreenState extends State<ReceivingStartScreen> {
                 _error!,
                 key: const Key('rcv_error'),
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            if (_loadFailed)
+              TextButton(
+                key: const Key('rcv_start_retry'),
+                onPressed: () {
+                  setState(() => _error = null);
+                  _load();
+                },
+                child: const Text('Thử lại'),
               ),
             DropdownButtonFormField<String>(
               key: const Key('rcv_supplier'),

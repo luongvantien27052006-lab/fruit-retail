@@ -1,4 +1,5 @@
 import { v7 as uuidv7 } from 'uuid';
+import { stockBase, type SaleUnitType } from '../catalog/catalog-rules';
 import { AppError } from '../common/errors';
 import type { Prisma } from '../generated/prisma/client';
 import { purchasingWrite, vnDay } from '../purchasing/purchasing-db';
@@ -6,12 +7,17 @@ import { purchasingWrite, vnDay } from '../purchasing/purchasing-db';
 /**
  * Lõi trừ kho theo lô (CP06 lát 2 — SPEC §5.1, §5.5, §21.3.7; ADR-005; ERD §6.2).
  *
- * Bất biến khóa: MỌI giao dịch làm GIẢM tồn của một lô phải khóa dòng lô (`inventory_batches … FOR UPDATE`, id tăng dần)
- * TRƯỚC khi đọc số dư để quyết định ⇒ hai giao dịch trừ cùng lô xếp hàng ở khóa lô; giao dịch sau đọc số dư mới (READ
- * COMMITTED: mỗi câu một ảnh chụp) ⇒ không trừ quá. Phát sinh chèn theo (vị trí, lô) tăng dần — trigger số dư khóa theo
- * đúng thứ tự đó. Trạng thái lô hết hàng / mở lại cập nhật khi đang giữ khóa lô.
+ * Bất biến khóa:
+ * 1. MỌI giao dịch ghi phát sinh của một lô (tăng hay giảm) khóa dòng lô (`inventory_batches … FOR UPDATE`) TRƯỚC khi đọc
+ *    số dư / ghi phát sinh — `postMovements` tự khóa lại (khóa lại lô đã giữ không phải chờ) để không bên gọi nào quên.
+ * 2. Một transaction khóa TẤT CẢ các lô nó cần trong MỘT lần, id tăng dần (`pickFefoMany` gom mọi dòng của chứng từ) ⇒
+ *    hai chứng từ nhiều mặt hàng không thể khóa chéo (review lát 2: đơn A→B gặp đơn B→A ⇒ kẹt khóa).
+ * 3. Sau khóa đọc lại số dư (READ COMMITTED: mỗi câu một ảnh chụp mới) ⇒ hai giao dịch trừ cùng lô không trừ quá.
+ * 4. Phát sinh chèn theo (vị trí, lô) tăng dần — trigger số dư khóa đúng thứ tự đó; trạng thái hết hàng cập nhật khi đang
+ *    giữ khóa lô.
+ * Lô xuất hiện ở vị trí SAU lúc đọc ứng viên (vd hàng điều chuyển vừa tới) không được xét trong lần chọn này — chấp nhận
+ * (chỉ làm lần chọn này ít hàng hơn; khóa thêm lô có id nhỏ hơn sau đó sẽ phá thứ tự khóa).
  */
-/** phần client Prisma lõi sổ kho cần (client trong transaction của TransactionHost hoặc `$transaction`) */
 export interface LedgerDb {
   $queryRaw<T = unknown>(query: TemplateStringsArray, ...values: unknown[]): Promise<T>;
   $executeRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<number>;
@@ -20,10 +26,11 @@ export interface LedgerDb {
 
 /**
  * Mục đích trừ kho ⇒ bộ lọc lô:
- * - bán tại quầy: bỏ lô quá hạn dùng;
- * - bán qua app / đơn sỉ: bỏ lô quá hạn dùng và lô đã tới ngày ngừng bán qua app (§21.3.7);
- * - điều chuyển: bỏ lô quá hạn dùng (không đưa hàng hết hạn xuống cửa hàng);
- * - hủy hàng / dùng nội bộ / sơ chế: không lọc theo ngày (hàng hết hạn chỉ được xử lý theo các đường này).
+ * - bán tại quầy / điều chuyển: bỏ lô quá hạn dùng (vẫn bán được ĐÚNG ngày hạn dùng);
+ * - bán qua app / đơn sỉ: bỏ thêm lô từ ngày ngừng bán qua app trở đi (mốc là ngày BẮT ĐẦU ngừng — §21.3.7: "không phân
+ *   bổ lô này cho đơn app / sỉ");
+ * - hủy hàng / dùng nội bộ / sơ chế: không lọc theo ngày. Các đường này nên chỉ định đúng lô (`batchIds`) — FEFO tự chọn
+ *   sẽ lấy lô quá hạn trước.
  */
 export type DeductPurpose =
   'SALE_POS' | 'SALE_APP' | 'SALE_WHOLESALE' | 'TRANSFER' | 'SPOILAGE' | 'INTERNAL_USE' | 'PROCESS';
@@ -31,18 +38,19 @@ export type DeductPurpose =
 export interface FefoRequest {
   locationId: string;
   skuId: string;
-  /** gam cần trừ (hàng cân / hàng cân theo quả) */
+  /** gam cần trừ: hàng cân / hàng gói khối lượng thay đổi / hàng cân theo quả; hàng đếm phải là 0 */
   qtyG: bigint;
-  /** số đơn vị cần trừ (hàng đếm / số quả của hàng cân theo quả) */
+  /** số đơn vị: hàng đếm (bắt buộc), số quả của hàng cân theo quả (tùy chọn); hàng cân khác phải là 0 */
   qtyUnits: number;
   purpose: DeductPurpose;
   /** độ chín khách chọn (đơn app / sỉ): lô đúng độ chín ưu tiên trước, rồi mới tới hạn dùng (§5.5) */
   ripenessStage?: number | null;
-  /** ngày làm việc YYYY-MM-DD (mặc định hôm nay giờ Việt Nam) */
-  day?: string;
+  /** chỉ trừ trong các lô này (quét tem lô / chứng từ chỉ định lô) */
+  batchIds?: string[];
   /**
-   * Cửa hàng cho âm tạm (§5.1 — quầy offline / cân lệch): phần thiếu dồn vào lô cuối của thứ tự FEFO. Kho tổng KHÔNG BAO
-   * GIỜ âm (trigger số dư chặn) — cờ này bị bỏ qua ở kho tổng.
+   * Cửa hàng cho âm tạm (§5.1 — quầy offline / cân lệch: hàng đã bán thật nên phải ghi được). Phần thiếu dồn vào lô cuối
+   * đã trừ theo thứ tự FEFO; không còn lô nào có tồn ⇒ lô có số dư cập nhật gần nhất tại vị trí, rồi lô nhận gần nhất của
+   * mặt hàng. Kho tổng KHÔNG BAO GIỜ âm — cờ này bị bỏ qua ở kho tổng.
    */
   allowShortfall?: boolean;
 }
@@ -66,9 +74,14 @@ export interface Candidate {
   onHandUnits: number;
 }
 
+/** Cách chia: theo gam; theo đơn vị; hàng cân theo quả có số quả ⇒ số quả là chiều chính, gam đi theo cùng lô. */
+export type AllocMode = 'GRAM' | 'COUNT' | 'PIECE';
+
 const SALE: ReadonlySet<DeductPurpose> = new Set(['SALE_POS', 'SALE_APP', 'SALE_WHOLESALE', 'TRANSFER']);
 const REMOTE: ReadonlySet<DeductPurpose> = new Set(['SALE_APP', 'SALE_WHOLESALE']);
 const SELLABLE = ['ACTIVE', 'PENDING_COST'];
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const norm = (id: string) => id.toLowerCase();
 
 /** Lô dùng được cho mục đích này vào ngày `day` (YYYY-MM-DD)? Lô chờ giá vẫn bán được (§ lãi gộp cảnh báo thiếu giá). */
 export function usableFor(
@@ -82,56 +95,143 @@ export function usableFor(
   return true;
 }
 
-/** Thứ tự FEFO: đúng độ chín (nếu có yêu cầu) → hạn dùng sớm (không có hạn xếp cuối) → nhận sớm → mã lô (ổn định). */
+/** Thứ tự FEFO: đúng độ chín (nếu có yêu cầu) → hạn dùng sớm (không có hạn xếp cuối) → nhận sớm → id lô (ổn định). */
 export function fefoOrder(cs: Candidate[], ripeness?: number | null): Candidate[] {
   const key = (c: Candidate) => (ripeness != null && c.ripenessStage === ripeness ? 0 : 1);
   return [...cs].sort(
     (a, b) =>
       key(a) - key(b) ||
-      (a.expiryDate ?? '9999-12-31').localeCompare(b.expiryDate ?? '9999-12-31') ||
+      cmp(a.expiryDate ?? '9999-12-31', b.expiryDate ?? '9999-12-31') ||
       a.receivedAt.getTime() - b.receivedAt.getTime() ||
-      a.batchId.localeCompare(b.batchId),
+      cmp(a.batchId, b.batchId),
   );
 }
 
+const minB = (a: bigint, b: bigint) => (a < b ? a : b);
+const roundDiv = (a: bigint, d: bigint) => (a * 2n + d) / (2n * d);
+
 /**
- * Chia lượng cần trừ cho các lô theo thứ tự đã sắp (thuần — không đụng cơ sở dữ liệu). Hai chiều gam / đơn vị chia độc lập
- * theo cùng thứ tự. Thiếu: `shortfall` ⇒ dồn vào lô cuối (cho âm), không ⇒ trả `null`.
+ * Chia lượng cần trừ cho các lô theo thứ tự đã sắp (thuần). Chỉ lấy từ lô còn tồn dương ở chiều chính. Thiếu: có
+ * `shortfallTo` (lô nhận phần thiếu — cho âm) ⇒ dồn vào đó; không ⇒ `null`.
+ *
+ * Hàng cân theo quả (PIECE): số quả chia theo FEFO; gam của lô = gam tương ứng số quả lấy (theo tỷ lệ yêu cầu, làm tròn
+ * nửa lên, lũy kế) — lô hết quả thì lấy hết gam còn lại của lô; phần gam còn lại cuối cùng vào lô sau cùng, lô đó không đủ
+ * gam thì lấy thêm gam dư ở các lô trước. Tổng gam luôn = yêu cầu (là khối lượng cân thật khi bán).
  */
-export function allocate(ordered: Candidate[], qtyG: bigint, qtyUnits: number, shortfall: boolean): BatchPick[] | null {
-  let g = qtyG;
-  let u = qtyUnits;
+export function allocate(
+  ordered: Candidate[],
+  qtyG: bigint,
+  qtyUnits: number,
+  mode: AllocMode,
+  shortfallTo?: Pick<Candidate, 'batchId' | 'batchCode'> | null,
+): BatchPick[] | null {
   const out: BatchPick[] = [];
-  for (const c of ordered) {
-    if (g <= 0n && u <= 0) break;
-    const tg = c.onHandG > 0n ? (g < c.onHandG ? g : c.onHandG) : 0n;
-    const tu = c.onHandUnits > 0 ? Math.min(u, c.onHandUnits) : 0;
-    if (tg === 0n && tu === 0) continue;
-    out.push({ batchId: c.batchId, batchCode: c.batchCode, qtyG: tg, qtyUnits: tu });
-    g -= tg;
-    u -= tu;
+  const have = new Map<string, Candidate>();
+  if (mode === 'GRAM') {
+    let g = qtyG;
+    for (const c of ordered) {
+      if (g <= 0n) break;
+      if (c.onHandG <= 0n) continue;
+      const t = minB(g, c.onHandG);
+      out.push({ batchId: c.batchId, batchCode: c.batchCode, qtyG: t, qtyUnits: 0 });
+      g -= t;
+    }
+    if (g > 0n) return shortfallTo ? addTo(out, shortfallTo, g, 0) : null;
+    return out;
   }
-  if (g <= 0n && u <= 0) return out;
-  if (!shortfall || !ordered.length) return null;
-  const last = ordered[ordered.length - 1] as Candidate;
-  const hit = out.find((p) => p.batchId === last.batchId);
+  if (mode === 'COUNT') {
+    let u = qtyUnits;
+    for (const c of ordered) {
+      if (u <= 0) break;
+      if (c.onHandUnits <= 0) continue;
+      const t = Math.min(u, c.onHandUnits);
+      out.push({ batchId: c.batchId, batchCode: c.batchCode, qtyG: 0n, qtyUnits: t });
+      u -= t;
+    }
+    if (u > 0) return shortfallTo ? addTo(out, shortfallTo, 0n, u) : null;
+    return out;
+  }
+  // PIECE
+  let u = qtyUnits;
+  for (const c of ordered) {
+    if (u <= 0) break;
+    if (c.onHandUnits <= 0) continue;
+    const t = Math.min(u, c.onHandUnits);
+    out.push({ batchId: c.batchId, batchCode: c.batchCode, qtyG: 0n, qtyUnits: t });
+    have.set(c.batchId, c);
+    u -= t;
+  }
+  if (u > 0) {
+    if (!shortfallTo) return null;
+    addTo(out, shortfallTo, 0n, u);
+  }
+  const U = BigInt(qtyUnits);
+  let cum = 0n;
+  let given = 0n;
+  for (const [i, p] of out.entries()) {
+    const c = have.get(p.batchId);
+    if (i === out.length - 1) {
+      p.qtyG = qtyG - given;
+      break;
+    }
+    cum += BigInt(p.qtyUnits);
+    const share = roundDiv(qtyG * cum, U) - given;
+    const avail = c ? (c.onHandG > 0n ? c.onHandG : 0n) : 0n;
+    p.qtyG = c && p.qtyUnits === c.onHandUnits ? minB(avail, qtyG - given) : minB(share, avail);
+    given += p.qtyG;
+  }
+  // lô sau cùng thiếu gam (không cho âm) ⇒ lấy thêm gam dư ở các lô trước
+  const last = out[out.length - 1];
+  const lastC = last ? have.get(last.batchId) : undefined;
+  if (last && lastC && !shortfallTo) {
+    let excess = last.qtyG - (lastC.onHandG > 0n ? lastC.onHandG : 0n);
+    if (excess > 0n) {
+      last.qtyG -= excess;
+      for (const p of out.slice(0, -1)) {
+        const c = have.get(p.batchId) as Candidate;
+        const spare = c.onHandG - p.qtyG;
+        if (spare <= 0n) continue;
+        const t = minB(spare, excess);
+        p.qtyG += t;
+        excess -= t;
+        if (excess === 0n) break;
+      }
+      if (excess > 0n) return null;
+    }
+  }
+  return out;
+}
+
+function addTo(out: BatchPick[], to: Pick<Candidate, 'batchId' | 'batchCode'>, g: bigint, u: number): BatchPick[] {
+  const hit = out.find((p) => p.batchId === to.batchId);
   if (hit) {
-    hit.qtyG += g > 0n ? g : 0n;
-    hit.qtyUnits += u > 0 ? u : 0;
-  } else out.push({ batchId: last.batchId, batchCode: last.batchCode, qtyG: g > 0n ? g : 0n, qtyUnits: u > 0 ? u : 0 });
+    hit.qtyG += g;
+    hit.qtyUnits += u;
+  } else out.push({ batchId: to.batchId, batchCode: to.batchCode, qtyG: g, qtyUnits: u });
   return out;
 }
 
 /** Khóa các lô (FOR UPDATE, id tăng dần — ERD §6.2). Trả id đã khóa được (lô không tồn tại bị bỏ). */
-export async function lockBatches(db: LedgerDb, ids: string[]): Promise<string[]> {
-  const sorted = [...new Set(ids)].sort();
+export async function lockBatches(db: Pick<LedgerDb, '$queryRaw'>, ids: string[]): Promise<string[]> {
+  const sorted = [...new Set(ids.map(norm))].sort(cmp);
   if (!sorted.length) return [];
   const rows = await db.$queryRaw<{ id: string }[]>`
     SELECT id FROM core.inventory_batches WHERE id = ANY(${sorted}::uuid[]) ORDER BY id FOR UPDATE`;
   return rows.map((r) => r.id);
 }
 
-async function candidates(db: LedgerDb, locationId: string, skuId: string, batchIds?: string[]): Promise<Candidate[]> {
+interface Row extends Candidate {
+  balanceUpdatedAt: Date;
+}
+
+/** Số dư của mặt hàng tại vị trí (mọi lô có dòng số dư; `positiveOnly` ⇒ chỉ lô còn tồn). Ngày dạng YYYY-MM-DD cố định. */
+async function balances(
+  db: LedgerDb,
+  locationId: string,
+  skuId: string,
+  o: { batchIds?: string[] | null; positiveOnly: boolean },
+): Promise<Row[]> {
+  const ids = o.batchIds ?? null;
   const rows = await db.$queryRaw<
     {
       batch_id: string;
@@ -143,15 +243,16 @@ async function candidates(db: LedgerDb, locationId: string, skuId: string, batch
       ripeness: number | null;
       g: bigint;
       u: number;
+      updated_at: Date;
     }[]
   >`
-    SELECT b.id AS batch_id, b.code, b.status::text AS status, b.expiry_date::text AS expiry,
-           b.stop_sell_app_date::text AS stop_app, b.received_at, b.ripeness_stage::int AS ripeness,
-           s.on_hand_g AS g, s.on_hand_units AS u
+    SELECT b.id AS batch_id, b.code, b.status::text AS status, to_char(b.expiry_date, 'YYYY-MM-DD') AS expiry,
+           to_char(b.stop_sell_app_date, 'YYYY-MM-DD') AS stop_app, b.received_at, b.ripeness_stage::int AS ripeness,
+           s.on_hand_g AS g, s.on_hand_units AS u, s.updated_at
       FROM core.stock_balances s JOIN core.inventory_batches b ON b.id = s.batch_id
      WHERE s.location_id = ${locationId}::uuid AND s.sku_id = ${skuId}::uuid
-       AND (s.on_hand_g > 0 OR s.on_hand_units > 0)
-       AND (${batchIds ?? null}::uuid[] IS NULL OR b.id = ANY(${batchIds ?? null}::uuid[]))`;
+       AND (NOT ${o.positiveOnly} OR s.on_hand_g > 0 OR s.on_hand_units > 0)
+       AND (${ids}::uuid[] IS NULL OR b.id = ANY(${ids}::uuid[]))`;
   return rows.map((r) => ({
     batchId: r.batch_id,
     batchCode: r.code,
@@ -162,36 +263,122 @@ async function candidates(db: LedgerDb, locationId: string, skuId: string, batch
     ripenessStage: r.ripeness,
     onHandG: BigInt(r.g),
     onHandUnits: Number(r.u),
+    balanceUpdatedAt: r.updated_at,
   }));
 }
 
-async function isWarehouse(db: LedgerDb, locationId: string): Promise<boolean> {
-  const r = await db.$queryRaw<{ wh: boolean }[]>`
-    SELECT warehouse_id IS NOT NULL AS wh FROM core.locations WHERE id = ${locationId}::uuid`;
-  return r[0]?.wh ?? false;
+interface Prepared {
+  r: FefoRequest;
+  mode: AllocMode;
+  shortfall: boolean;
+  /** id lô sẽ khóa cho yêu cầu này */
+  ids: string[];
+}
+
+async function prepare(db: LedgerDb, r: FefoRequest, day: string): Promise<Prepared> {
+  if (r.qtyG < 0n || !Number.isSafeInteger(r.qtyUnits) || r.qtyUnits < 0 || (r.qtyG === 0n && r.qtyUnits === 0))
+    throw new AppError('INVALID_REQUEST', 'Lượng cần trừ phải là số nguyên lớn hơn 0');
+  const meta = await db.$queryRaw<{ t: SaleUnitType; wh: boolean | null }[]>`
+    SELECT s.sale_unit_type::text AS t,
+           (SELECT warehouse_id IS NOT NULL FROM core.locations WHERE id = ${r.locationId}::uuid) AS wh
+      FROM core.skus s WHERE s.id = ${r.skuId}::uuid`;
+  const m = meta[0];
+  if (!m || m.wh == null) throw new AppError('INVALID_REQUEST', 'Mặt hàng hoặc vị trí không tồn tại');
+  const base = stockBase(m.t);
+  let mode: AllocMode;
+  if (base === 'COUNT') {
+    if (r.qtyG !== 0n || r.qtyUnits === 0)
+      throw new AppError('INVALID_REQUEST', 'Hàng đếm chỉ trừ theo số đơn vị (không theo gam)');
+    mode = 'COUNT';
+  } else if (base === 'GRAM') {
+    if (r.qtyG === 0n) throw new AppError('INVALID_REQUEST', 'Hàng cân phải trừ theo gam');
+    if (r.qtyUnits > 0 && m.t !== 'PIECE_BY_WEIGHT')
+      throw new AppError('INVALID_REQUEST', 'Hàng cân chỉ trừ theo gam (không theo số đơn vị)');
+    mode = r.qtyUnits > 0 ? 'PIECE' : 'GRAM';
+  } else throw new AppError('INVALID_REQUEST', 'Mặt hàng dịch vụ không có tồn kho');
+  const shortfall = !!r.allowShortfall && !m.wh;
+  const pinned = r.batchIds?.map(norm) ?? null;
+  const pos = (await balances(db, r.locationId, r.skuId, { batchIds: pinned, positiveOnly: !shortfall })).filter(
+    (c) => usableFor(c, r.purpose, day) || (shortfall && c.status !== 'WRITTEN_OFF'),
+  );
+  const ids = pos.map((c) => c.batchId);
+  if (shortfall && !pos.length) {
+    // không còn dòng số dư nào ⇒ lô nhận gần nhất của mặt hàng (hàng đã bán thật phải ghi được)
+    const fb = await db.$queryRaw<{ id: string }[]>`
+      SELECT id FROM core.inventory_batches
+       WHERE sku_id = ${r.skuId}::uuid AND status <> 'WRITTEN_OFF'
+         AND (${pinned}::uuid[] IS NULL OR id = ANY(${pinned}::uuid[]))
+       ORDER BY received_at DESC, id DESC LIMIT 1`;
+    if (fb[0]) ids.push(fb[0].id);
+  }
+  return { r, mode, shortfall, ids };
 }
 
 /**
- * Chọn lô FEFO và KHÓA chúng (chưa ghi phát sinh). Đọc ứng viên → khóa lô (id tăng dần) → đọc lại số dư SAU khóa → lọc,
- * sắp, chia. Thiếu hàng ⇒ `STOCK_INSUFFICIENT` (trừ khi cửa hàng cho âm tạm).
+ * Chọn lô FEFO cho NHIỀU dòng của một chứng từ và KHÓA chúng một lần (chưa ghi phát sinh): đọc ứng viên mọi dòng → khóa
+ * hợp các lô (id tăng dần) → đọc lại số dư SAU khóa → lọc, sắp, chia theo thứ tự dòng (dòng trước đã lấy thì dòng sau
+ * thấy phần còn lại). Thiếu hàng ⇒ `STOCK_INSUFFICIENT` (trừ cửa hàng cho âm tạm).
  */
-export async function pickFefo(db: LedgerDb, r: FefoRequest): Promise<BatchPick[]> {
-  if (r.qtyG < 0n || r.qtyUnits < 0 || (r.qtyG === 0n && r.qtyUnits === 0))
-    throw new AppError('INVALID_REQUEST', 'Lượng cần trừ phải lớn hơn 0');
-  const day = r.day ?? vnDay();
-  const first = (await candidates(db, r.locationId, r.skuId)).filter((c) => usableFor(c, r.purpose, day));
-  const locked = await lockBatches(
+export async function pickFefoMany(db: LedgerDb, reqs: FefoRequest[], day = vnDay()): Promise<BatchPick[][]> {
+  const preps: Prepared[] = [];
+  for (const r of reqs) preps.push(await prepare(db, r, day));
+  await lockBatches(
     db,
-    first.map((c) => c.batchId),
+    preps.flatMap((p) => p.ids),
   );
-  // sau khóa: số dư / trạng thái có thể đã đổi bởi giao dịch vừa nhả khóa ⇒ đọc lại, lọc lại
-  const fresh = locked.length
-    ? (await candidates(db, r.locationId, r.skuId, locked)).filter((c) => usableFor(c, r.purpose, day))
-    : [];
-  const shortfall = !!r.allowShortfall && !(await isWarehouse(db, r.locationId));
-  const picks = allocate(fefoOrder(fresh, r.ripenessStage), r.qtyG, r.qtyUnits, shortfall);
-  if (!picks) throw new AppError('STOCK_INSUFFICIENT', 'Không đủ hàng dùng được tại vị trí này để trừ');
-  return picks;
+  // tồn còn lại sau các dòng trước (cùng vị trí, cùng lô)
+  const used = new Map<string, { g: bigint; u: number }>();
+  const key = (loc: string, b: string) => `${loc}|${b}`;
+  const out: BatchPick[][] = [];
+  for (const p of preps) {
+    const { r } = p;
+    const locked = new Set(p.ids.map(norm));
+    const rows = locked.size
+      ? (await balances(db, r.locationId, r.skuId, { batchIds: [...locked], positiveOnly: false })).map((c) => {
+          const d = used.get(key(r.locationId, c.batchId));
+          return d ? { ...c, onHandG: c.onHandG - d.g, onHandUnits: c.onHandUnits - d.u } : c;
+        })
+      : [];
+    const usable = fefoOrder(
+      rows.filter((c) => usableFor(c, r.purpose, day)),
+      r.ripenessStage,
+    );
+    let target: Pick<Candidate, 'batchId' | 'batchCode'> | null = null;
+    if (p.shortfall) target = shortfallTarget(usable, rows, p.mode) ?? (await fallbackBatch(db, p.ids));
+    const picks = allocate(usable, r.qtyG, r.qtyUnits, p.mode, target);
+    if (!picks || !picks.length)
+      throw new AppError('STOCK_INSUFFICIENT', 'Không đủ hàng dùng được tại vị trí này để trừ', { sku: r.skuId });
+    for (const x of picks) {
+      const k = key(r.locationId, x.batchId);
+      const d = used.get(k) ?? { g: 0n, u: 0 };
+      used.set(k, { g: d.g + x.qtyG, u: d.u + x.qtyUnits });
+    }
+    out.push(picks);
+  }
+  return out;
+}
+
+/** Chọn lô FEFO cho một dòng (một mặt hàng). Chứng từ nhiều dòng PHẢI dùng `pickFefoMany` (một lần khóa). */
+export async function pickFefo(db: LedgerDb, r: FefoRequest, day = vnDay()): Promise<BatchPick[]> {
+  return (await pickFefoMany(db, [r], day))[0] as BatchPick[];
+}
+
+/** lô nhận phần thiếu: lô dùng được cuối theo FEFO còn tồn ở chiều chính; không có ⇒ dòng số dư cập nhật gần nhất */
+function shortfallTarget(usable: Candidate[], rows: Row[], mode: AllocMode): Candidate | null {
+  const pos = (c: Candidate) => (mode === 'COUNT' || mode === 'PIECE' ? c.onHandUnits > 0 : c.onHandG > 0n);
+  const live = usable.filter(pos);
+  if (live.length) return live[live.length - 1] as Candidate;
+  const any = rows
+    .filter((c) => c.status !== 'WRITTEN_OFF')
+    .sort((a, b) => b.balanceUpdatedAt.getTime() - a.balanceUpdatedAt.getTime() || cmp(b.batchId, a.batchId));
+  return any[0] ?? null;
+}
+
+async function fallbackBatch(db: LedgerDb, ids: string[]): Promise<Pick<Candidate, 'batchId' | 'batchCode'> | null> {
+  if (!ids.length) return null;
+  const r = await db.$queryRaw<{ id: string; code: string }[]>`
+    SELECT id, code FROM core.inventory_batches WHERE id = ANY(${ids}::uuid[]) ORDER BY received_at DESC, id DESC LIMIT 1`;
+  return r[0] ? { batchId: r[0].id, batchCode: r[0].code } : null;
 }
 
 export interface MovementInput {
@@ -208,25 +395,28 @@ export interface MovementInput {
   reversalOfId?: string | null;
   reasonCode?: string | null;
   createdBy: string;
-  businessDate?: string;
 }
 
 /**
- * Ghi phát sinh (các lô liên quan PHẢI đang bị khóa bởi transaction này) theo (vị trí, lô) tăng dần, rồi đồng bộ trạng
- * thái hết hàng của các lô. Trả id phát sinh theo thứ tự đầu vào.
+ * Ghi phát sinh: khóa các lô liên quan (bên gọi nên đã khóa trước cùng mọi lô khác của chứng từ — khóa lại không chờ),
+ * chèn theo (vị trí, lô) tăng dần, rồi đồng bộ trạng thái hết hàng. `day` = ngày nghiệp vụ (nên cùng ngày đã dùng để
+ * chọn lô). Trả id phát sinh theo thứ tự đầu vào.
  */
-export async function postMovements(db: LedgerDb, ms: MovementInput[]): Promise<string[]> {
+export async function postMovements(db: LedgerDb, ms: MovementInput[], day = vnDay()): Promise<string[]> {
+  await lockBatches(
+    db,
+    ms.map((m) => m.batchId),
+  );
   const withId = ms.map((m) => ({ m, id: uuidv7() }));
   const ordered = [...withId].sort(
-    (a, b) => a.m.locationId.localeCompare(b.m.locationId) || a.m.batchId.localeCompare(b.m.batchId),
+    (a, b) => cmp(norm(a.m.locationId), norm(b.m.locationId)) || cmp(norm(a.m.batchId), norm(b.m.batchId)),
   );
-  const today = vnDay();
   for (const { m, id } of ordered)
     await purchasingWrite(() =>
       db.stockMovement.create({
         data: {
           id,
-          businessDate: new Date(m.businessDate ?? today),
+          businessDate: new Date(day),
           locationId: m.locationId,
           batchId: m.batchId,
           skuId: m.skuId,
@@ -251,12 +441,13 @@ export async function postMovements(db: LedgerDb, ms: MovementInput[]): Promise<
 }
 
 /**
- * Lô hết hàng tự động (CP05 §8): tổng tồn mọi vị trí = 0 (gam và đơn vị) ⇒ `DEPLETED`; có tồn dương trở lại ⇒ mở lại
- * (`ACTIVE` nếu đã có giá, `PENDING_COST` nếu chưa). Tồn âm (cửa hàng bán âm tạm) không đổi trạng thái. Lô `WRITTEN_OFF`
- * không đụng. Gọi khi đang giữ khóa các lô.
+ * Lô hết hàng tự động (CP05 §8): tổng tồn mọi vị trí = 0 (gam và đơn vị) và không vị trí nào dương ⇒ `DEPLETED`; có tồn
+ * dương trở lại ⇒ mở lại (`ACTIVE` nếu đã có giá, `PENDING_COST` nếu chưa). Tồn âm (cửa hàng bán âm tạm) không đổi trạng
+ * thái. Lô `WRITTEN_OFF` không đụng. Gọi khi đang giữ khóa các lô. Đổi trạng thái tăng `version` của lô ⇒ màn sửa giá lô
+ * đang mở sẽ nhận xung đột phiên bản và tải lại (chủ đích: trạng thái hiển thị đã cũ).
  */
-export async function syncBatchStatus(db: LedgerDb, batchIds: string[]): Promise<void> {
-  const ids = [...new Set(batchIds)].sort();
+export async function syncBatchStatus(db: Pick<LedgerDb, '$executeRaw'>, batchIds: string[]): Promise<void> {
+  const ids = [...new Set(batchIds.map(norm))].sort(cmp);
   if (!ids.length) return;
   await db.$executeRaw`
     WITH t AS (

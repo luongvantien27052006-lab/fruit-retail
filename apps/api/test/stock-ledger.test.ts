@@ -9,6 +9,7 @@ import {
   type Candidate,
   fefoOrder,
   pickFefo,
+  pickFefoMany,
   postMovements,
   type FefoRequest,
   usableFor,
@@ -60,24 +61,55 @@ describe('FEFO thuần', () => {
     expect(usableFor({ status: 'DEPLETED', expiryDate: null, stopSellAppDate: null }, 'SPOILAGE', today)).toBe(false);
   });
 
-  it('chia: trừ nhiều lô theo thứ tự; thiếu ⇒ null, cho âm ⇒ dồn lô cuối', () => {
+  it('chia theo gam / đơn vị: trừ nhiều lô theo thứ tự; thiếu ⇒ null, cho âm ⇒ dồn lô nhận phần thiếu', () => {
     const xs = [cand({ batchId: 'a', onHandG: 5000n }), cand({ batchId: 'b', onHandG: 10000n })];
-    expect(allocate(xs, 6000n, 0, false)).toEqual([
+    expect(allocate(xs, 6000n, 0, 'GRAM')).toEqual([
       { batchId: 'a', batchCode: 'a', qtyG: 5000n, qtyUnits: 0 },
       { batchId: 'b', batchCode: 'b', qtyG: 1000n, qtyUnits: 0 },
     ]);
-    expect(allocate(xs, 16000n, 0, false)).toBeNull();
-    expect(allocate(xs, 16000n, 0, true)?.at(-1)).toEqual({ batchId: 'b', batchCode: 'b', qtyG: 11000n, qtyUnits: 0 });
-    // hàng cân theo quả: gam và số quả chia cùng thứ tự
+    expect(allocate(xs, 16000n, 0, 'GRAM')).toBeNull();
+    expect(allocate(xs, 16000n, 0, 'GRAM', xs[1])?.at(-1)).toEqual({
+      batchId: 'b',
+      batchCode: 'b',
+      qtyG: 11000n,
+      qtyUnits: 0,
+    });
+    // không còn lô nào có tồn ⇒ dồn hết vào lô chỉ định (hàng đã bán thật)
+    expect(allocate([], 700n, 0, 'GRAM', { batchId: 'z', batchCode: 'z' })).toEqual([
+      { batchId: 'z', batchCode: 'z', qtyG: 700n, qtyUnits: 0 },
+    ]);
+    expect(allocate([], 1n, 0, 'GRAM')).toBeNull();
+    const cs = [cand({ batchId: 'a', onHandUnits: 2 }), cand({ batchId: 'b', onHandUnits: 5 })];
+    expect(allocate(cs, 0n, 4, 'COUNT')).toEqual([
+      { batchId: 'a', batchCode: 'a', qtyG: 0n, qtyUnits: 2 },
+      { batchId: 'b', batchCode: 'b', qtyG: 0n, qtyUnits: 2 },
+    ]);
+  });
+
+  it('hàng cân theo quả: số quả là chiều chính, gam đi cùng lô; lô hết quả lấy hết gam; tổng gam = khối lượng cân', () => {
     const ps = [
       cand({ batchId: 'a', onHandG: 900n, onHandUnits: 3 }),
       cand({ batchId: 'b', onHandG: 3000n, onHandUnits: 10 }),
     ];
-    expect(allocate(ps, 1500n, 5, false)).toEqual([
+    // trường hợp review: 1.000 gam / 2 quả ⇒ cả 2 quả ở lô a nên gam cũng ở lô a; lô a chỉ có 900 gam và không có lô nào
+    // khác cùng quả để lấy thêm ⇒ thiếu (không cho âm)
+    expect(allocate(ps, 1000n, 2, 'PIECE')).toBeNull();
+    // 2 quả 580 gam: đúng lô a, không lô nào bị "quả không gam" hay "gam không quả"
+    expect(allocate(ps, 580n, 2, 'PIECE')).toEqual([{ batchId: 'a', batchCode: 'a', qtyG: 580n, qtyUnits: 2 }]);
+    // 5 quả 1.500 gam: lô a hết quả ⇒ lấy hết 900 gam; lô b 2 quả lấy phần còn lại 600 gam
+    expect(allocate(ps, 1500n, 5, 'PIECE')).toEqual([
       { batchId: 'a', batchCode: 'a', qtyG: 900n, qtyUnits: 3 },
       { batchId: 'b', batchCode: 'b', qtyG: 600n, qtyUnits: 2 },
     ]);
-    expect(allocate([], 1n, 0, true)).toBeNull();
+    const qs = [
+      cand({ batchId: 'a', onHandG: 2000n, onHandUnits: 10 }),
+      cand({ batchId: 'b', onHandG: 3000n, onHandUnits: 10 }),
+    ];
+    // 12 quả 2.400 gam: lô a hết quả ⇒ lấy hết 2.000 gam; lô b 2 quả ⇒ 400 gam
+    expect(allocate(qs, 2400n, 12, 'PIECE')).toEqual([
+      { batchId: 'a', batchCode: 'a', qtyG: 2000n, qtyUnits: 10 },
+      { batchId: 'b', batchCode: 'b', qtyG: 400n, qtyUnits: 2 },
+    ]);
   });
 });
 
@@ -117,15 +149,15 @@ describe('sổ kho trên PostgreSQL thật', () => {
     await db?.pg.stop();
   });
 
-  const newSku = async () => {
+  const newSku = async (type = 'WEIGHT') => {
     const cat = id();
     await db.q(`INSERT INTO core.categories (id, name) VALUES ($1, $2)`, [cat, `DM ${hex()}`]);
     const prod = id();
     await db.q(`INSERT INTO core.products (id, category_id, name) VALUES ($1, $2, 'Nho')`, [prod, cat]);
     const s = id();
     await db.q(
-      `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type) VALUES ($1, $2, $3, 'Nho', 'WEIGHT')`,
-      [s, prod, `S-${hex()}`],
+      `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type) VALUES ($1, $2, $3, 'Nho', $4)`,
+      [s, prod, `S-${hex()}`, type],
     );
     return s;
   };
@@ -133,14 +165,14 @@ describe('sổ kho trên PostgreSQL thật', () => {
   const batch = async (
     sku: string,
     g: number,
-    o: { loc?: string; expiry?: string; stopApp?: string; invoice?: number | null } = {},
+    o: { loc?: string; expiry?: string; stopApp?: string; invoice?: number | null; units?: number } = {},
   ) => {
     const b = id();
     seq++;
     await db.q(
-      `INSERT INTO core.inventory_batches (id, code, sku_id, received_at, qty_in_g, invoice_amount, status, expiry_date,
+      `INSERT INTO core.inventory_batches (id, code, sku_id, received_at, qty_in_g, qty_in_units, invoice_amount, status, expiry_date,
          stop_sell_app_date)
-       VALUES ($1, $2, $3, now(), $4, $5, $6, $7, $8)`,
+       VALUES ($1, $2, $3, now(), $4, $9, $5, $6, $7, $8)`,
       [
         b,
         `B261202-${seq}`,
@@ -150,13 +182,24 @@ describe('sổ kho trên PostgreSQL thật', () => {
         o.invoice === null ? 'PENDING_COST' : 'ACTIVE',
         o.expiry ?? null,
         o.stopApp ?? null,
+        o.units ?? 0,
       ],
     );
     await db.q(
       `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, qty_units,
          cost_amount, source_type, source_id, created_by)
-       VALUES ($1, current_date, $2, $3, $4, 'PURCHASE_IN', $5, 0, $6, 'goods_receipt', $7, $8)`,
-      [id(), o.loc ?? storeLoc, b, sku, g, o.invoice === null ? null : (o.invoice ?? 100000), id(), userId],
+       VALUES ($1, current_date, $2, $3, $4, 'PURCHASE_IN', $5, $6, $7, 'goods_receipt', $8, $9)`,
+      [
+        id(),
+        o.loc ?? storeLoc,
+        b,
+        sku,
+        g,
+        o.units ?? 0,
+        o.invoice === null ? null : (o.invoice ?? 100000),
+        id(),
+        userId,
+      ],
       db.roleUrl('app_rw'),
     );
     return b;
@@ -170,10 +213,11 @@ describe('sổ kho trên PostgreSQL thật', () => {
   const status = async (b: string) =>
     (await db.q(`SELECT status FROM core.inventory_batches WHERE id = $1`, [b]))[0]?.['status'];
   /** một lần bán: chọn lô + ghi phát sinh trong MỘT transaction; `hold` giữ khóa lô thêm một lúc */
-  const sell = (r: Omit<FefoRequest, 'qtyUnits'> & { qtyUnits?: number }, hold = 0) =>
+  const sell = (r: Omit<FefoRequest, 'qtyUnits'> & { qtyUnits?: number }, hold = 0, onPicked?: () => void) =>
     prisma.$transaction(
       async (tx) => {
         const picks = await pickFefo(tx, { qtyUnits: 0, ...r });
+        onPicked?.();
         if (hold) await new Promise((ok) => setTimeout(ok, hold));
         await postMovements(
           tx,
@@ -232,7 +276,17 @@ describe('sổ kho trên PostgreSQL thật', () => {
     const a = await batch(sku, 5000, { expiry: addDays(today, 2) });
     const b = await batch(sku, 10000, { expiry: addDays(today, 5) });
     const req = { locationId: storeLoc, skuId: sku, qtyG: 6000n, purpose: 'SALE_POS' as const };
-    const [p1, p2] = await Promise.all([sell(req, 400), sell(req, 400)]);
+    // giao dịch 2 bắt đầu khi giao dịch 1 ĐANG GIỮ khóa lô (đã chọn, chưa ghi) ⇒ chắc chắn chồng nhau; giao dịch 2 phải chờ
+    // tới khi giao dịch 1 commit rồi mới chọn xong
+    let picked1!: () => void;
+    const gate = new Promise<void>((ok) => (picked1 = ok));
+    let done1 = 0;
+    let picked2 = 0;
+    const t1 = sell(req, 600, () => picked1()).then((x) => ((done1 = Date.now()), x));
+    await gate;
+    const t2 = sell(req, 0, () => (picked2 = Date.now()));
+    const [p1, p2] = await Promise.all([t1, t2]);
+    expect(picked2).toBeGreaterThanOrEqual(done1 - 50); // chờ khóa lô, không đọc số dư cũ
     // một giao dịch lấy 5.000 lô a + 1.000 lô b; giao dịch kia chỉ còn lô b: 6.000
     const taken = [...p1, ...p2].reduce(
       (m, p) => m.set(p.batchId, (m.get(p.batchId) ?? 0n) + p.qtyG),
@@ -254,7 +308,11 @@ describe('sổ kho trên PostgreSQL thật', () => {
     const rs = await Promise.allSettled([sell(req, 400), sell(req, 400)]);
     expect(rs.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const bad = rs.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    expect(bad.reason).toMatchObject({ code: 'STOCK_INSUFFICIENT' }); // kho tổng không cho âm dù có cờ cho âm
+    // lỗi đến từ bước chọn lô (đọc lại số dư sau khóa), không phải trigger chặn âm — kho tổng bỏ qua cờ cho âm
+    expect(bad.reason).toMatchObject({
+      code: 'STOCK_INSUFFICIENT',
+      message: expect.stringMatching(/Không đủ hàng dùng được/),
+    });
     expect(await bal(w, whLoc)).toBe(4000);
   });
 
@@ -288,6 +346,118 @@ describe('sổ kho trên PostgreSQL thật', () => {
     expect((await reconcile(prisma)).ok).toBe(true);
   });
 
+  it('nhiều mặt hàng một chứng từ: A→B gặp B→A cùng lúc ⇒ không kẹt khóa (khóa hợp các lô một lần)', async () => {
+    const skuA = await newSku();
+    const skuB = await newSku();
+    const a = await batch(skuA, 10000, { loc: whLoc });
+    const b = await batch(skuB, 10000, { loc: whLoc });
+    const line = (sku: string) => ({
+      locationId: whLoc,
+      skuId: sku,
+      qtyG: 1000n,
+      qtyUnits: 0,
+      purpose: 'TRANSFER' as const,
+    });
+    const run = (order: string[]) =>
+      prisma.$transaction(
+        async (tx) => {
+          const picks = await pickFefoMany(tx, order.map(line));
+          await new Promise((ok) => setTimeout(ok, 300));
+          await postMovements(
+            tx,
+            picks.flatMap((ps, i) =>
+              ps.map((p) => ({
+                locationId: whLoc,
+                batchId: p.batchId,
+                skuId: order[i] as string,
+                movementType: 'TRANSFER_OUT' as const,
+                qtyG: -p.qtyG,
+                qtyUnits: 0,
+                costAmount: null,
+                sourceType: 'test_transfer',
+                sourceId: id(),
+                createdBy: userId,
+              })),
+            ),
+          );
+        },
+        { timeout: 20_000 },
+      );
+    await Promise.all([run([skuA, skuB]), run([skuB, skuA])]);
+    expect(await bal(a, whLoc)).toBe(8000);
+    expect(await bal(b, whLoc)).toBe(8000);
+  });
+
+  it('cửa hàng cho âm tạm khi KHÔNG còn lô nào có tồn ⇒ vẫn ghi được (đồng bộ bán offline)', async () => {
+    const sku = await newSku();
+    const a = await batch(sku, 1000, { expiry: addDays(today, 2) });
+    await sell({ locationId: storeLoc, skuId: sku, qtyG: 1000n, purpose: 'SALE_POS' });
+    expect(await status(a)).toBe('DEPLETED');
+    // không cờ cho âm ⇒ thiếu hàng
+    await expect(sell({ locationId: storeLoc, skuId: sku, qtyG: 400n, purpose: 'SALE_POS' })).rejects.toMatchObject({
+      code: 'STOCK_INSUFFICIENT',
+    });
+    const ps = await sell({ locationId: storeLoc, skuId: sku, qtyG: 400n, purpose: 'SALE_POS', allowShortfall: true });
+    expect(ps).toEqual([expect.objectContaining({ batchId: a, qtyG: 400n })]);
+    expect(await bal(a)).toBe(-400);
+    // mặt hàng chưa từng có số dư ở cửa hàng ⇒ lô nhận gần nhất của mặt hàng
+    const sku2 = await newSku();
+    const w = await batch(sku2, 5000, { loc: whLoc });
+    const ps2 = await sell({
+      locationId: storeLoc,
+      skuId: sku2,
+      qtyG: 250n,
+      purpose: 'SALE_POS',
+      allowShortfall: true,
+    });
+    expect(ps2).toEqual([expect.objectContaining({ batchId: w, qtyG: 250n })]);
+    expect(await bal(w)).toBe(-250);
+    expect(await status(w)).toBe('ACTIVE'); // kho tổng còn 5.000 (+5.000 / −250 ⇒ còn tồn dương)
+    expect((await reconcile(prisma)).ok).toBe(true);
+  });
+
+  it('hàng đếm / hàng cân theo quả trên cơ sở dữ liệu thật; sai chiều số lượng ⇒ yêu cầu không hợp lệ', async () => {
+    const count = await newSku('PIECE_FIXED');
+    const c1 = await batch(count, 0, { units: 2, expiry: addDays(today, 2) });
+    const c2 = await batch(count, 0, { units: 5, expiry: addDays(today, 4) });
+    const pc = await sell({ locationId: storeLoc, skuId: count, qtyG: 0n, qtyUnits: 4, purpose: 'SALE_POS' });
+    expect(pc.map((p) => [p.batchId, p.qtyUnits])).toEqual([
+      [c1, 2],
+      [c2, 2],
+    ]);
+    expect(await status(c1)).toBe('DEPLETED');
+    await expect(
+      sell({ locationId: storeLoc, skuId: count, qtyG: 100n, qtyUnits: 1, purpose: 'SALE_POS' }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    const weight = await newSku();
+    await batch(weight, 1000);
+    await expect(
+      sell({ locationId: storeLoc, skuId: weight, qtyG: 100n, qtyUnits: 1, purpose: 'SALE_POS' }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(
+      sell({ locationId: storeLoc, skuId: weight, qtyG: 100n, qtyUnits: 1.5, purpose: 'SALE_POS' }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    const piece = await newSku('PIECE_BY_WEIGHT');
+    const q1 = await batch(piece, 900, { units: 3, expiry: addDays(today, 2) });
+    const q2 = await batch(piece, 3000, { units: 10, expiry: addDays(today, 4) });
+    const pp = await sell({ locationId: storeLoc, skuId: piece, qtyG: 1500n, qtyUnits: 5, purpose: 'SALE_POS' });
+    expect(pp.map((p) => [p.batchId, p.qtyG, p.qtyUnits])).toEqual([
+      [q1, 900n, 3],
+      [q2, 600n, 2],
+    ]);
+    expect(await status(q1)).toBe('DEPLETED'); // hết cả gam lẫn quả — không còn "quả không gam"
+    expect((await reconcile(prisma)).ok).toBe(true);
+  });
+
+  it('lô ở hai vị trí +500 / −500 ⇒ tổng 0 nhưng còn tồn dương ⇒ không hết hàng', async () => {
+    const sku = await newSku();
+    const w = await batch(sku, 500, { loc: whLoc });
+    await sell({ locationId: storeLoc, skuId: sku, qtyG: 500n, purpose: 'SALE_POS', allowShortfall: true });
+    expect(await bal(w)).toBe(-500);
+    expect(await status(w)).toBe('ACTIVE');
+    expect((await reconcile(prisma)).ok).toBe(true);
+  });
+
   it('đối soát phát hiện trạng thái lô lệch tồn', async () => {
     const sku = await newSku();
     const b = await batch(sku, 1000);
@@ -299,5 +469,14 @@ describe('sổ kho trên PostgreSQL thật', () => {
     );
     await db.q(`UPDATE core.inventory_batches SET status = 'ACTIVE' WHERE id = $1`, [b]);
     expect((await reconcile(prisma)).ok).toBe(true);
+    // cách lệnh đối soát chạy: một transaction REPEATABLE READ chỉ đọc
+    const ro = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+        return reconcile(tx);
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+    expect(ro).toEqual({ ok: true, truncated: false, ledger: [], batchStatus: [] });
   });
 });

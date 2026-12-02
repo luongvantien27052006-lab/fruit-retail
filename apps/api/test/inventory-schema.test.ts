@@ -216,6 +216,7 @@ describe('0014_stock_documents', () => {
     },
   ];
 
+  const [stocktakeDoc, spoilageDoc] = docs as [(typeof docs)[number], (typeof docs)[number]];
   for (const k of docs)
     it(`${k.name}: gửi duyệt khóa nội dung; người duyệt ≠ người tạo; trả lại ⇒ sửa được; hoàn thành ⇒ chỉ hủy`, async () => {
       const b = await batch();
@@ -271,7 +272,7 @@ describe('0014_stock_documents', () => {
   it('kiểm kê: mốc đếm do server đặt; trong định mức hoàn thành thẳng (DRAFT → COMPLETED)', async () => {
     const b = await batch();
     const d = id();
-    await docs[0]!.insert(d);
+    await stocktakeDoc.insert(d);
     const l = id();
     await app(
       `INSERT INTO core.stocktake_lines (id, stocktake_id, batch_id, sku_id, book_g, counted_g, counted_units, counted_by, counted_at)
@@ -302,7 +303,7 @@ describe('0014_stock_documents', () => {
 
   it('phiếu hủy sinh từ kiểm kê phải cùng vị trí; không đổi phiếu kiểm liên kết', async () => {
     const st = id();
-    await docs[0]!.insert(st);
+    await stocktakeDoc.insert(st);
     await expect(
       app(
         `INSERT INTO core.spoilage_logs (id, code, location_id, stocktake_id, reason_code, created_by) VALUES ($1, $2, $3, $4, 'ROTTEN', $5)`,
@@ -339,7 +340,7 @@ describe('0014_stock_documents', () => {
         f,
       ]);
     const sp = id();
-    await docs[1]!.insert(sp);
+    await spoilageDoc.insert(sp);
     await link('spoilage_log', sp);
     await app(`UPDATE core.spoilage_logs SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [sp, userId]);
     await expect(app(`DELETE FROM core.file_links WHERE owner_id = $1`, [sp])).rejects.toThrow(/không gỡ ảnh/);
@@ -354,7 +355,7 @@ describe('0014_stock_documents', () => {
   });
 
   it('review lát 1: chờ duyệt phải có người duyệt; mốc / người thực hiện / tổng không sửa lại được', async () => {
-    const k = docs[1]!;
+    const k = spoilageDoc;
     const d = id();
     await k.insert(d);
     await k.line(d, await batch());
@@ -388,7 +389,7 @@ describe('0014_stock_documents', () => {
 
   it('review lát 1: xóa phiếu kiểm tạm có phiếu hủy liên kết ⇒ phiếu hủy mất liên kết; ảnh gắn theo dòng', async () => {
     const st = id();
-    await docs[0]!.insert(st);
+    await stocktakeDoc.insert(st);
     const sp = id();
     await app(
       `INSERT INTO core.spoilage_logs (id, code, location_id, stocktake_id, reason_code, created_by) VALUES ($1, $2, $3, $4, 'ROTTEN', $5)`,

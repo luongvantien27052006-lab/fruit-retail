@@ -16,6 +16,8 @@ export interface StatusDrift {
 }
 export interface ReconcileReport {
   ok: boolean;
+  /** danh sách lệch bị cắt ở 1.000 dòng mỗi loại (còn nhiều hơn) */
+  truncated: boolean;
   ledger: LedgerMismatch[];
   batchStatus: StatusDrift[];
 }
@@ -23,7 +25,8 @@ export interface ReconcileReport {
 /**
  * Đối soát sổ kho (lệnh nghiệm thu module kho — CP06, REGRESSION.md): (1) tổng phát sinh = số dư theo (vị trí, lô)
  * (`core.stock_reconcile()`); (2) trạng thái hết hàng của lô khớp tồn (cùng quy tắc `syncBatchStatus`). Chỉ đọc, quét
- * toàn sổ ⇒ chạy như lệnh nghiệm thu / chạy đêm, KHÔNG gọi trong request.
+ * toàn sổ ⇒ chạy như lệnh nghiệm thu / chạy đêm, KHÔNG gọi trong request. Muốn hai phần cùng một ảnh chụp ⇒ gọi trong
+ * transaction REPEATABLE READ chỉ đọc (lệnh đối soát làm vậy).
  */
 export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<ReconcileReport> {
   const ledger = await db.$queryRaw<
@@ -58,6 +61,7 @@ export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<Reconc
      ORDER BY code LIMIT 1000`;
   const out: ReconcileReport = {
     ok: ledger.length === 0 && drift.length === 0,
+    truncated: ledger.length >= 1000 || drift.length >= 1000,
     ledger: ledger.map((r) => ({
       locationId: r.location_id,
       batchId: r.batch_id,

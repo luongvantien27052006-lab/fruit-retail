@@ -3,8 +3,9 @@ import { PrismaClient } from '../generated/prisma/client';
 import { reconcile } from '../inventory/reconcile';
 
 /**
- * Lệnh đối soát sổ kho: `pnpm --filter @fruit/api reconcile` (sau `build`). Đọc `DATABASE_URL_APP` (role app_rw — chỉ
- * đọc). Thoát mã 0 = khớp; 1 = lệch (in chi tiết dạng JSON); 2 = lỗi chạy.
+ * Lệnh đối soát sổ kho: `pnpm --filter @fruit/api reconcile` (sau `build`). Đọc `DATABASE_URL_APP`; chạy trong MỘT
+ * transaction REPEATABLE READ chỉ đọc (hai phần kiểm cùng một ảnh chụp, không ghi gì). Mã thoát: 0 = khớp; 1 = lệch (in
+ * chi tiết dạng JSON); 2 = lỗi chạy.
  */
 async function main(): Promise<number> {
   const url = process.env['DATABASE_URL_APP'];
@@ -14,8 +15,15 @@ async function main(): Promise<number> {
   }
   const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: url, max: 1 }), errorFormat: 'minimal' });
   try {
-    const r = await reconcile(db);
+    const r = await db.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+        return reconcile(tx);
+      },
+      { isolationLevel: 'RepeatableRead', timeout: 600_000, maxWait: 30_000 },
+    );
     console.log(JSON.stringify(r, null, 2));
+    if (r.truncated) console.log('Danh sách lệch dài hơn 1.000 dòng — chỉ in 1.000 dòng đầu mỗi loại.');
     console.log(
       r.ok ? 'Sổ kho khớp: tổng phát sinh = số dư; trạng thái lô đúng.' : 'Sổ kho LỆCH — xem chi tiết ở trên.',
     );
@@ -26,9 +34,11 @@ async function main(): Promise<number> {
 }
 
 main().then(
-  (code) => process.exit(code),
+  (code) => {
+    process.exitCode = code; // không gọi process.exit: để đầu ra (ống dẫn) xả hết
+  },
   (e: unknown) => {
     console.error('Đối soát lỗi:', e instanceof Error ? e.message : e);
-    process.exit(2);
+    process.exitCode = 2;
   },
 );

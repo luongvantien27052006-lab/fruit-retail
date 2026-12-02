@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type AdminEnv, type Client, startAdminEnv } from './helpers/admin-env';
 import { schemaErrors } from './helpers/contract';
@@ -13,7 +13,15 @@ type Line = {
   received_g: number | null;
   variance_reason: string | null;
 };
-type Tr = { id: string; code: string; version: number; status: string; overdue: boolean; lines: Line[] };
+type Tr = {
+  id: string;
+  code: string;
+  version: number;
+  status: string;
+  overdue: boolean;
+  lines: Line[];
+  photos?: { file_id: string; line_id: string | null }[];
+};
 
 describe('Điều chuyển (CP06 lát 3)', () => {
   let e: AdminEnv;
@@ -100,6 +108,24 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     expect(schemaErrors('Transfer', r.body)).toEqual([]);
     return r.body as Tr;
   };
+  /** file ảnh READY chụp bằng camera (giả lập luồng tải lên đã hoàn tất) */
+  async function photo(owner: string, kind = 'PHOTO_WEIGHT') {
+    const id = randomUUID();
+    const sha = randomBytes(32);
+    await e.db.q(
+      `INSERT INTO core.files (id, kind, mime, storage_key, final_key, declared_bytes, declared_sha256, bytes, sha256, status,
+                               capture_source, captured_at, created_by, completed_at)
+       VALUES ($1, $2, 'image/jpeg', $3, $4, 100, $5, 100, $5, 'READY', 'CAMERA', now(), $6, now())`,
+      [id, kind, `files/t/${id}`, `final/t/${id}`, sha, owner],
+    );
+    return id;
+  }
+  const attach = async (c: Client, t: { id: string; version: number }, fileId: string, lineId?: string) =>
+    c.post(`/admin/transfers/${t.id}/photos`, {
+      version: t.version,
+      file_id: fileId,
+      ...(lineId ? { line_id: lineId } : {}),
+    });
   const pickAndShip = async (t: Tr) => {
     const p = await e.master.post(`/admin/transfers/${t.id}/start-picking`, { version: t.version });
     expect(p.status).toBe(200);
@@ -140,17 +166,35 @@ describe('Điều chuyển (CP06 lát 3)', () => {
       ],
     });
     expect(err(bad)).toEqual([400, 'INVALID_REQUEST']);
+    // có lý do nhưng chưa có ảnh ⇒ vẫn chặn (lệch vượt 10% bắt buộc ảnh)
+    const noPic = await sm.post(`/admin/transfers/${t.id}/receive`, {
+      version: shipped.version,
+      lines: [
+        { line_id: a.id, received_g: 1800 },
+        { line_id: b.id, received_g: 850, variance_reason: 'Dập khi bốc xếp' },
+      ],
+    });
+    expect([...err(noPic), (noPic.body as { details?: { field?: string } }).details?.field]).toEqual([
+      400,
+      'INVALID_REQUEST',
+      'photos',
+    ]);
+    const pic = await attach(sm, shipped, await photo(sm.userId), b.id);
+    expect(pic.status, JSON.stringify(pic.body)).toBe(200);
+    expect(schemaErrors('Transfer', pic.body)).toEqual([]);
+    const withPic = pic.body as Tr;
+    expect(withPic.photos?.map((x) => x.line_id)).toEqual([b.id]);
     // thiếu một dòng ⇒ chặn
     expect(
       err(
         await sm.post(`/admin/transfers/${t.id}/receive`, {
-          version: shipped.version,
+          version: withPic.version,
           lines: [{ line_id: a.id, received_g: 2000 }],
         }),
       ),
     ).toEqual([400, 'INVALID_REQUEST']);
     const got = await sm.post(`/admin/transfers/${t.id}/receive`, {
-      version: shipped.version,
+      version: withPic.version,
       lines: [
         { line_id: a.id, received_g: 1800 }, // lệch 200 g / 2000 g = đúng 10% — chưa VƯỢT ngưỡng, không cần lý do
         { line_id: b.id, received_g: 850, variance_reason: 'Dập khi bốc xếp' },
@@ -419,5 +463,55 @@ describe('Điều chuyển (CP06 lát 3)', () => {
         }),
       ),
     ).toEqual([403, 'ACTION_FORBIDDEN']);
+  });
+  it('ảnh lệch khi nhận: chỉ khi đang vận chuyển, chỉ nơi nhận, ảnh của chính mình đúng loại; ảnh cả phiếu đủ; gỡ chỉ ảnh mình gắn', async () => {
+    const t = await request(400);
+    // phiếu tạm ⇒ chưa gắn được
+    expect(err(await attach(sm, t, await photo(sm.userId)))).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    const sh = await pickAndShip(t);
+    const line = sh.lines[0] as Line;
+    // cửa hàng khác: không thấy phiếu
+    expect(err(await attach(other, sh, await photo(other.userId)))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    // ảnh của người khác ⇒ như không có; sai loại (ảnh chứng từ, không bắt buộc camera) ⇒ chặn
+    expect(err(await attach(sm, sh, await photo(other.userId)))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect(err(await attach(sm, sh, await photo(sm.userId, 'PHOTO_RECEIPT')))).toEqual([400, 'INVALID_REQUEST']);
+    // dòng không thuộc phiếu
+    expect(err(await attach(sm, sh, await photo(sm.userId), randomUUID()))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    // ảnh hàng hỏng gắn cho cả phiếu (Master gắn một ảnh nữa — Master có quyền nhận ở mọi nơi)
+    const mine = await photo(sm.userId, 'PHOTO_SPOILAGE');
+    let cur = (await attach(sm, sh, mine)).body as Tr;
+    expect(cur.photos).toEqual([expect.objectContaining({ file_id: mine, line_id: null })]);
+    // phiên bản cũ ⇒ xung đột
+    expect(err(await attach(sm, sh, await photo(sm.userId)))).toEqual([409, 'VERSION_CONFLICT']);
+    // đã gắn ⇒ không gắn lại
+    expect(err(await attach(sm, cur, mine))).toEqual([400, 'INVALID_REQUEST']);
+    const masters = await photo(e.masterId);
+    cur = (await attach(e.master, cur, masters, line.id)).body as Tr;
+    expect(cur.photos).toHaveLength(2);
+    // gỡ: chỉ ảnh do mình gắn
+    expect(err(await sm.delete(`/admin/transfers/${t.id}/photos/${masters}?version=${cur.version}`))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
+    const del = await e.master.delete(`/admin/transfers/${t.id}/photos/${masters}?version=${cur.version}`);
+    expect(del.status, JSON.stringify(del.body)).toBe(200);
+    cur = del.body as Tr;
+    expect((await sm.get(`/admin/transfers/${t.id}`)).body.photos).toHaveLength(1);
+    // ảnh cả phiếu đủ cho dòng lệch vượt ngưỡng (400 → 300 = 25%)
+    const rec = await sm.post(`/admin/transfers/${t.id}/receive`, {
+      version: cur.version,
+      lines: [{ line_id: line.id, received_g: 300, variance_reason: 'Hỏng khi vận chuyển' }],
+    });
+    expect(rec.status, JSON.stringify(rec.body)).toBe(200);
+    // đã nhận ⇒ không gắn / gỡ nữa
+    const done = rec.body as Tr;
+    expect(err(await attach(sm, done, await photo(sm.userId)))).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    expect(err(await sm.delete(`/admin/transfers/${t.id}/photos/${mine}?version=${done.version}`))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    // danh sách không kèm ảnh, chi tiết có
+    const list = (await sm.get('/admin/transfers')).body as { items: Tr[] };
+    expect(list.items.find((x) => x.id === t.id)?.photos).toBeUndefined();
   });
 });

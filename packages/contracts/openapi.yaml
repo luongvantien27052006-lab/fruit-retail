@@ -5757,7 +5757,7 @@ paths:
       tags: [inventory]
       summary: 'Nhận hàng (cân / đếm lại), ghi lệch'
       description: >-
-        Lệch TRÊN 10% lượng xuất (gam, số quả hoặc số đơn vị) ⇒ bắt buộc variance_reason; dưới ngưỡng vẫn ghi lệch. Lệch ghi phát sinh TRANSFER_VARIANCE tại vị trí đang vận chuyển.
+        Lệch TRÊN 10% lượng xuất (gam, số quả hoặc số đơn vị) ⇒ bắt buộc variance_reason và ít nhất một ảnh (gắn trước qua /photos cho dòng đó hoặc cả phiếu); dưới ngưỡng vẫn ghi lệch. Lệch ghi phát sinh TRANSFER_VARIANCE tại vị trí đang vận chuyển.
       x-permission: 'transfer:receive'
       x-spec-ref: '§5.10'
       x-detail-cp: CP06
@@ -5770,6 +5770,109 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/TransferReceiveRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/photos:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminTransfersIdPhotos
+      tags: [inventory]
+      summary: 'Gắn ảnh lệch khi nhận (file đã hoàn tất của chính người gắn)'
+      description: >-
+        Chỉ khi đang vận chuyển, người có quyền nhận ở nơi nhận. Ảnh loại PHOTO_WEIGHT hoặc PHOTO_SPOILAGE chụp bằng camera ứng dụng trong 48 giờ, không trùng mã băm ảnh đã có, chưa gắn chứng từ nào; tối đa 20 ảnh. Lệch nhận TRÊN 10% ⇒ dòng đó bắt buộc có ảnh (gắn cho dòng hoặc cả phiếu).
+      x-permission: 'transfer:receive'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferPhotoRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/photos/{file_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: deleteAdminTransfersIdPhotosFileId
+      tags: [inventory]
+      summary: 'Gỡ ảnh (đang vận chuyển, chỉ ảnh do mình gắn)'
+      x-permission: 'transfer:receive'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
       responses:
         '200':
           description: Thành công
@@ -16320,6 +16423,23 @@ components:
           format: date-time
         cancel_reason:
           type: [string, 'null']
+        photos:
+          type: array
+          description: 'ảnh lệch khi nhận — có ở chi tiết, không có ở danh sách'
+          items:
+            type: object
+            required: [file_id, line_id, captured_at]
+            additionalProperties: false
+            properties:
+              file_id:
+                type: string
+                format: uuid
+              line_id:
+                type: [string, 'null']
+                format: uuid
+              captured_at:
+                type: [string, 'null']
+                format: date-time
         lines:
           type: array
           items:
@@ -16539,6 +16659,22 @@ components:
           minimum: 1
           maximum: 10000000
           description: 'số đơn vị (hàng đếm) / số quả (hàng cân theo quả)'
+    TransferPhotoRequest:
+      type: object
+      additionalProperties: false
+      required: [version, file_id]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        file_id:
+          type: string
+          format: uuid
+        line_id:
+          type: string
+          format: uuid
+          description: 'gắn cho một dòng; bỏ trống = cả phiếu'
     StockLogPhotoRequest:
       type: object
       additionalProperties: false

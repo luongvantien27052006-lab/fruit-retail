@@ -10,6 +10,7 @@ import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
 import type { Prisma } from '../generated/prisma/client';
 import { nextCodes, vnDay } from '../common/stock-db';
+import { assertEvidencePhoto, MAX_PHOTOS } from './evidence-photo';
 import { batchValue, roundDiv } from './valuation';
 import { lockBatches, type MovementInput, postMovements, suggestFefo, usableFor } from './stock-ledger';
 
@@ -58,6 +59,8 @@ export interface TransferListQuery {
 const MAX_LINES = 500;
 /** Phiếu đang vận chuyển quá số giờ này (hoặc quá giờ dự kiến tới) ⇒ cảnh báo quá hạn nhận (§5.10). */
 export const OVERDUE_HOURS = 24;
+/** ảnh lệch khi nhận: ảnh cân hoặc ảnh hàng hỏng, chụp trực tiếp bằng camera của ứng dụng (ADR-014) */
+const PHOTO_KINDS = ['PHOTO_WEIGHT', 'PHOTO_SPOILAGE'];
 /**
  * Ngưỡng lệch khi nhận (Tiến chốt 2026-12-02, thay "1% hoặc 200 g" của §5.10): lệch TRÊN 10% lượng xuất ⇒ bắt buộc lý do.
  * Áp cho từng chiều có xuất (gam, số quả, số đơn vị); dưới ngưỡng vẫn ghi lệch vào sổ, chỉ không bắt giải trình.
@@ -170,7 +173,7 @@ export class TransfersService {
   async get(id: string) {
     const r = await this.tx.transfer.findUnique({ where: { id }, include: INCLUDE });
     if (!r || !(await this.canRead(r))) throw notFound();
-    return this.wire(r);
+    return this.wire(r, await this.photos(r));
   }
 
   // ───────────────────────────── phiếu tạm ─────────────────────────────
@@ -199,7 +202,7 @@ export class TransfersService {
     for (const l of b.lines ?? []) await this.insertLines(id, from.id, l);
     const r = await this.load(id);
     await this.audit('transfer.create', r);
-    return this.wire(r);
+    return this.wire(r, []);
   }
 
   async update(id: string, b: TransferUpdate) {
@@ -409,6 +412,9 @@ export class TransfersService {
         })
       ).map((m) => [m.sourceLineId, m]),
     );
+    // lệch vượt ngưỡng ⇒ bắt buộc ảnh (gắn cho dòng đó hoặc cả phiếu) — Tiến chốt 2026-12-02
+    const pics = await this.photos(r);
+    const headerPic = pics.some((x) => x.ownerType === 'transfer');
     const ms: MovementInput[] = [];
     const flagged: string[] = [];
     for (const l of r.lines) {
@@ -428,6 +434,14 @@ export class TransfersService {
           field: 'variance_reason',
           line_id: l.id,
         });
+      if (over && !headerPic && !pics.some((x) => x.ownerType === 'transfer_line' && x.ownerId === l.id))
+        throw invalid(
+          `Dòng ${l.lineNo} (lô ${l.batch.code}) lệch vượt ngưỡng — bắt buộc ảnh chụp (gắn cho dòng hoặc cả phiếu)`,
+          {
+            field: 'photos',
+            line_id: l.id,
+          },
+        );
       if (over) flagged.push(l.batch.code);
       await this.tx.transferLine.update({
         where: { id: l.id },
@@ -488,7 +502,55 @@ export class TransfersService {
     });
     const out = await this.load(id);
     await this.audit('transfer.receive', out, flagged.length ? { variance_over_threshold: flagged } : {});
-    return this.wire(out);
+    return this.wire(out, await this.photos(out));
+  }
+
+  // ───────────────────────────── ảnh lệch khi nhận ─────────────────────────────
+
+  /**
+   * Gắn ảnh bằng chứng lệch (nơi nhận, khi đang vận chuyển — trước lúc ghi nhận): người có quyền nhận ở nơi nhận, ảnh của
+   * chính mình, chụp trực tiếp (ảnh cân / ảnh hàng hỏng); gắn cho cả phiếu hoặc một dòng; tối đa 20 ảnh.
+   */
+  async attachPhoto(id: string, version: number, fileId: string, lineId: string | undefined) {
+    const p = this.principal();
+    const r = await this.lockState(id, version, 'IN_TRANSIT');
+    if (!(await this.has('transfer:receive', r.toLocation)))
+      throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền nhận hàng ở nơi nhận');
+    if (lineId !== undefined && !r.lines.some((l) => l.id === lineId))
+      throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng');
+    await assertEvidencePhoto(this.tx, p.userId, fileId, PHOTO_KINDS, 'ảnh cân hoặc ảnh hàng hỏng');
+    if ((await this.photos(r)).length >= MAX_PHOTOS)
+      throw invalid(`Một phiếu tối đa ${MAX_PHOTOS} ảnh`, { field: 'file_id' });
+    await this.tx.fileLink.create({
+      data: { ownerType: lineId ? 'transfer_line' : 'transfer', ownerId: lineId ?? id, fileId, role: 'GOODS' },
+    });
+    await this.tx.transfer.update({ where: { id }, data: { version: { increment: 1 } } });
+    const out = await this.load(id);
+    await this.audit('transfer.photo_add', out, { file: fileId, line: lineId ?? null });
+    return this.wire(out, await this.photos(out));
+  }
+
+  /** Gỡ ảnh (khi còn đang vận chuyển): chỉ người đã gắn ảnh đó. */
+  async detachPhoto(id: string, version: number, fileId: string) {
+    const p = this.principal();
+    const r = await this.lockState(id, version, 'IN_TRANSIT');
+    if (!(await this.has('transfer:receive', r.toLocation)))
+      throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền nhận hàng ở nơi nhận');
+    const d = await this.tx.fileLink.deleteMany({
+      where: {
+        fileId,
+        file: { createdBy: p.userId },
+        OR: [
+          { ownerType: 'transfer', ownerId: id },
+          { ownerType: 'transfer_line', ownerId: { in: r.lines.map((l) => l.id) } },
+        ],
+      },
+    });
+    if (!d.count) throw new AppError('RESOURCE_NOT_FOUND', 'Ảnh không gắn với phiếu này (hoặc không do bạn gắn)');
+    await this.tx.transfer.update({ where: { id }, data: { version: { increment: 1 } } });
+    const out = await this.load(id);
+    await this.audit('transfer.photo_remove', out, { file: fileId });
+    return this.wire(out, await this.photos(out));
   }
 
   /** Đóng (cửa hàng nhận / Master): đã nhận → đóng. */
@@ -574,7 +636,7 @@ export class TransfersService {
       reason,
       after: { code: out.code, from_status: r.status, reversed_movements: reversed },
     });
-    return this.wire(out);
+    return this.wire(out, await this.photos(out));
   }
 
   // ───────────────────────────── nội bộ ─────────────────────────────
@@ -765,7 +827,26 @@ export class TransfersService {
   private async after(id: string, action: string) {
     const r = await this.load(id);
     await this.audit(action, r);
-    return this.wire(r);
+    return this.wire(r, await this.photos(r));
+  }
+
+  private async photos(r: { id: string; lines: { id: string }[] }) {
+    const links = await this.tx.fileLink.findMany({
+      where: {
+        OR: [
+          { ownerType: 'transfer', ownerId: r.id },
+          { ownerType: 'transfer_line', ownerId: { in: r.lines.map((l) => l.id) } },
+        ],
+      },
+      select: { fileId: true, ownerType: true, ownerId: true, file: { select: { capturedAt: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return links.map((x) => ({
+      fileId: x.fileId,
+      ownerType: x.ownerType,
+      ownerId: x.ownerId,
+      capturedAt: x.file.capturedAt,
+    }));
   }
 
   private load(id: string): Promise<TransferRow> {
@@ -792,7 +873,10 @@ export class TransfersService {
     });
   }
 
-  private wire(r: TransferRow) {
+  private wire(
+    r: TransferRow,
+    photos?: { fileId: string; ownerType: string; ownerId: string; capturedAt: Date | null }[],
+  ) {
     const overdue =
       r.status === 'IN_TRANSIT' &&
       ((r.shippedAt != null && r.shippedAt.getTime() < Date.now() - OVERDUE_HOURS * 3_600_000) ||
@@ -821,6 +905,15 @@ export class TransfersService {
       closed_at: r.closedAt,
       cancelled_at: r.cancelledAt,
       cancel_reason: r.cancelReason,
+      ...(photos
+        ? {
+            photos: photos.map((x) => ({
+              file_id: x.fileId,
+              line_id: x.ownerType === 'transfer' ? null : x.ownerId,
+              captured_at: x.capturedAt,
+            })),
+          }
+        : {}),
       lines: r.lines.map((l) => ({
         id: l.id,
         line_no: l.lineNo,

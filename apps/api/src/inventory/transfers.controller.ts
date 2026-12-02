@@ -48,6 +48,7 @@ const LineUpdate = z
   .strict()
   .refine((b) => Object.keys(b.line).length > 0, 'cần ít nhất một trường cần sửa');
 const VersionOnly = z.object({ version }).strict();
+const Photo = z.object({ version, file_id: uuid, line_id: uuid.optional() }).strict();
 const Receive = z
   .object({
     version,
@@ -163,6 +164,23 @@ export class TransfersController {
   @Post(':id/receive')
   receive(@Param('id', Id) id: string, @Body(new ZodPipe(Receive)) b: z.infer<typeof Receive>) {
     return this.transfers.receive(id, b.version, b.lines);
+  }
+
+  @RequirePermission('transfer:receive')
+  @HttpCode(200)
+  @Post(':id/photos')
+  attachPhoto(@Param('id', Id) id: string, @Body(new ZodPipe(Photo)) b: z.infer<typeof Photo>) {
+    return this.transfers.attachPhoto(id, b.version, b.file_id, b.line_id);
+  }
+
+  @RequirePermission('transfer:receive')
+  @Delete(':id/photos/:file_id')
+  detachPhoto(
+    @Param('id', Id) id: string,
+    @Param('file_id', Id) fileId: string,
+    @Query(new ZodPipe(VersionQuery)) q: z.infer<typeof VersionQuery>,
+  ) {
+    return this.transfers.detachPhoto(id, q.version, fileId);
   }
 
   @RequirePermission('transfer:receive')

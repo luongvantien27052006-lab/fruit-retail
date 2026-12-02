@@ -743,7 +743,13 @@ export class StocktakesService {
     return !r.blind || (await this.canSeeBook(r.location));
   }
 
+  /**
+   * chụp tồn sổ của lô — khóa lô FOR SHARE (id tăng dần, sau khóa phiếu) trước khi đọc: chờ giao dịch đang ghi sổ lô đó
+   * (giữ FOR UPDATE, vd Master hủy phiếu kiểm khác) commit xong ⇒ không chụp số dư cũ rồi bị điều chỉnh hai lần
+   */
   private async bookOf(locationId: string, batchIds: string[]) {
+    await this.tx.$queryRaw`SELECT id FROM core.inventory_batches
+      WHERE id = ANY(${[...batchIds].sort()}::uuid[]) ORDER BY id FOR SHARE`;
     const rows = await this.tx.stockBalance.findMany({
       where: { locationId, batchId: { in: batchIds } },
       select: { batchId: true, onHandG: true, onHandUnits: true },

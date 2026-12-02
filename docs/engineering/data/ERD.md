@@ -347,7 +347,7 @@ chèn dòng tăng trước dòng giảm (số dư kho tổng — kể cả vị 
 Phiếu tạm / thêm dòng **không khóa lô** (gợi ý lô chỉ đọc — `suggestFefo`); bước xuất khóa lô và kiểm lại tồn ⇒ bộ đếm 'CK'
 lấy lúc tạo phiếu không vướng thứ tự khóa lô.
 Kiểm kê (CP06 lát 4): `stocktakes` (FOR UPDATE) → `inventory_batches` (một lượt, id tăng dần — lúc hoàn thành / hủy) →
-`stock_balances`; tạo phiếu / đếm / hủy ngay chỉ đọc số dư, không khóa lô; bộ đếm 'KK' / 'HH' lấy khi chưa giữ khóa lô.
+`stock_balances`; tạo phiếu chỉ đọc số dư; đếm / thêm lô / hủy ngay khóa lô FOR SHARE (id tăng dần, sau khóa phiếu) rồi mới chụp số dư; bộ đếm 'KK' / 'HH' lấy khi chưa giữ khóa lô.
 Tạo phiếu / thêm lô lấy advisory `stocktake:<vị trí>` (sau khóa phiếu nếu có, trước bộ đếm) — chống hai phiếu mở cùng một
 lô. Lưu ý: INSERT `stocktake_lines` / `spoilage_lines` giữ FOR KEY SHARE trên lô qua khóa ngoại (xung đột với FOR UPDATE
 của lô) ⇒ trong cùng giao dịch phải lấy bộ đếm 'KK' / 'HH' TRƯỚC khi chèn dòng (tạo phiếu và hủy ngay đều làm vậy).

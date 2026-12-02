@@ -480,16 +480,17 @@ export abstract class StockLogsBase {
     //    (created_at = now() đầu giao dịch) sẽ trông như "trước lúc đếm" và lọt kiểm tra đếm lại ⇒ chặn, duyệt lại.
     //  Phiếu lập TRƯỚC lúc đếm vẫn duyệt được; phiếu kiểm sau đó bị bắt đếm lại (assertNoPriorLogs).
     //  Phiếu lập sau lúc đếm mà phiếu kiểm đã HOÀN THÀNH sau lúc lập phiếu: sổ đã chốt theo số đếm (có thể đã thiếu
-    //  phần này) ⇒ không bao giờ duyệt được; hàng hỏng thật sau khi phiếu kiểm xong thì xóa phiếu này, lập phiếu mới.
+    //  phần này) ⇒ không bao giờ duyệt được; Master xử lý (giới hạn cố hữu: hệ thống không biết lúc hàng rời kệ).
     const hits = await this.tx.$queryRaw<{ open: boolean }[]>`
       SELECT s.status <> 'COMPLETED' AS open FROM core.stocktake_lines l
         JOIN core.stocktakes s ON s.id = l.stocktake_id
+        CROSS JOIN (SELECT created_at FROM core.${Prisma.raw(this.kind.table)} WHERE id = ${r.id}::uuid) d
        WHERE s.location_id = ${r.locationId}::uuid
          AND s.id IS DISTINCT FROM ${r.stocktake?.id ?? null}::uuid
          AND l.batch_id = ANY(${r.lines.map((l) => l.batchId)}::uuid[]) AND l.counted_at IS NOT NULL
          AND (
-           (s.status IN ('DRAFT', 'PENDING_APPROVAL') AND (l.counted_at >= now() OR l.counted_at <= ${r.createdAt}))
-           OR (s.status = 'COMPLETED' AND l.counted_at <= ${r.createdAt} AND s.completed_at > ${r.createdAt})
+           (s.status IN ('DRAFT', 'PENDING_APPROVAL') AND (l.counted_at >= now() OR l.counted_at <= d.created_at))
+           OR (s.status = 'COMPLETED' AND l.counted_at <= d.created_at AND s.completed_at > d.created_at)
          )`;
     if (hits.some((h) => h.open))
       throw new AppError(

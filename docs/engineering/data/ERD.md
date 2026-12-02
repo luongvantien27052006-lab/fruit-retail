@@ -340,7 +340,8 @@ luồng sau (sơ chế, tách lô — CP06+) nếu lấy bộ đếm 'B' khi đa
 Trừ kho (CP06 lát 2 — `src/inventory/stock-ledger.ts`): MỌI ghi phát sinh (tăng hay giảm) khóa lô `FOR UPDATE` trước; một
 transaction khóa **hợp tất cả các lô** nó cần trong MỘT lần, id tăng dần (chứng từ nhiều dòng dùng `pickFefoMany` — gọi
 `pickFefo` từng dòng theo thứ tự dòng ⇒ đơn A→B gặp đơn B→A kẹt khóa, review lát 2); `postMovements` tự khóa lại (không chờ
-nếu đã giữ). Không khóa thêm lô có id nhỏ hơn sau khi đã giữ lô khác.
+nếu đã giữ). Không khóa thêm lô có id nhỏ hơn sau khi đã giữ lô khác — lô khác chứng từ sẽ ghi (điều chỉnh tăng kiểm kê,
+chênh lệch nhận điều chuyển) truyền vào  của  để khóa cùng lượt.
 
 Danh mục & giá (CP04): `skus` (sku_id tăng dần; khóa dòng SKU cả khi chỉ đổi giá cửa hàng / giá đơn vị) → `sku_units` (id) →
 `stores` (`FOR SHARE`, id tăng dần — chặn lưu trữ cửa hàng song song) → `store_prices` (store_id, kể cả INSERT/DELETE) → INSERT `price_change_logs` (lát 3: ghi CUỐI transaction, sau mọi dòng giá của cả lô) (advisory `price:<khóa>`) — **không** ghi log

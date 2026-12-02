@@ -14,19 +14,32 @@ export interface StatusDrift {
   status: string;
   expected: string;
 }
+/** hàng cân theo quả: số dư tại một vị trí còn gam mà hết quả (hoặc ngược lại) — số liệu trôi, cần kiểm kê dọn */
+export interface PieceDrift {
+  locationId: string;
+  batchId: string;
+  code: string;
+  onHandG: string;
+  onHandUnits: string;
+}
 export interface ReconcileReport {
+  /** sổ kho khớp số dư và trạng thái lô đúng (cảnh báo hàng cân theo quả không tính vào đây) */
   ok: boolean;
-  /** danh sách lệch bị cắt ở 1.000 dòng mỗi loại (còn nhiều hơn) */
+  /** có danh sách bị cắt ở 1.000 dòng (còn nhiều hơn) */
   truncated: boolean;
   ledger: LedgerMismatch[];
   batchStatus: StatusDrift[];
+  /** cảnh báo cho kiểm kê (không làm lệnh thất bại) */
+  pieceDrift: PieceDrift[];
 }
+
+const LIMIT = 1000;
 
 /**
  * Đối soát sổ kho (lệnh nghiệm thu module kho — CP06, REGRESSION.md): (1) tổng phát sinh = số dư theo (vị trí, lô)
- * (`core.stock_reconcile()`); (2) trạng thái hết hàng của lô khớp tồn (cùng quy tắc `syncBatchStatus`). Chỉ đọc, quét
- * toàn sổ ⇒ chạy như lệnh nghiệm thu / chạy đêm, KHÔNG gọi trong request. Muốn hai phần cùng một ảnh chụp ⇒ gọi trong
- * transaction REPEATABLE READ chỉ đọc (lệnh đối soát làm vậy).
+ * (`core.stock_reconcile()`); (2) trạng thái hết hàng của lô khớp tồn (cùng quy tắc `syncBatchStatus`); (3) cảnh báo hàng
+ * cân theo quả còn gam mà hết quả / còn quả mà hết gam. Chỉ đọc, quét toàn sổ ⇒ chạy như lệnh nghiệm thu / chạy đêm, KHÔNG
+ * gọi trong request. Muốn các phần cùng một ảnh chụp ⇒ gọi trong transaction REPEATABLE READ chỉ đọc (lệnh đối soát làm vậy).
  */
 export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<ReconcileReport> {
   const ledger = await db.$queryRaw<
@@ -38,7 +51,7 @@ export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<Reconc
       balance_units: bigint;
       movement_units: bigint;
     }[]
-  >`SELECT * FROM core.stock_reconcile() ORDER BY location_id, batch_id LIMIT 1000`;
+  >`SELECT * FROM core.stock_reconcile() ORDER BY location_id, batch_id LIMIT ${LIMIT + 1}`;
   const drift = await db.$queryRaw<{ id: string; code: string; status: string; expected: string }[]>`
     WITH t AS (
       SELECT b.id, b.code, b.status::text AS status, b.invoice_amount,
@@ -47,22 +60,25 @@ export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<Reconc
         FROM core.inventory_batches b LEFT JOIN core.stock_balances s ON s.batch_id = b.id
        WHERE b.status <> 'WRITTEN_OFF'
        GROUP BY b.id
+    ), e AS (
+      SELECT id, code, status,
+             CASE WHEN status IN ('ACTIVE', 'PENDING_COST') AND g = 0 AND u = 0 AND NOT any_pos THEN 'DEPLETED'
+                  WHEN status = 'DEPLETED' AND any_pos
+                    THEN CASE WHEN invoice_amount IS NULL THEN 'PENDING_COST' ELSE 'ACTIVE' END
+                  ELSE status END AS expected
+        FROM t
     )
-    SELECT id, code, status,
-           CASE WHEN status IN ('ACTIVE', 'PENDING_COST') AND g = 0 AND u = 0 AND NOT any_pos THEN 'DEPLETED'
-                WHEN status = 'DEPLETED' AND any_pos
-                  THEN CASE WHEN invoice_amount IS NULL THEN 'PENDING_COST' ELSE 'ACTIVE' END
-                ELSE status END AS expected
-      FROM t
-     WHERE status <> CASE WHEN status IN ('ACTIVE', 'PENDING_COST') AND g = 0 AND u = 0 AND NOT any_pos THEN 'DEPLETED'
-                          WHEN status = 'DEPLETED' AND any_pos
-                            THEN CASE WHEN invoice_amount IS NULL THEN 'PENDING_COST' ELSE 'ACTIVE' END
-                          ELSE status END
-     ORDER BY code LIMIT 1000`;
-  const out: ReconcileReport = {
+    SELECT id, code, status, expected FROM e WHERE status <> expected ORDER BY code LIMIT ${LIMIT + 1}`;
+  const pieces = await db.$queryRaw<{ location_id: string; batch_id: string; code: string; g: bigint; u: number }[]>`
+    SELECT s.location_id, s.batch_id, b.code, s.on_hand_g AS g, s.on_hand_units AS u
+      FROM core.stock_balances s JOIN core.skus k ON k.id = s.sku_id JOIN core.inventory_batches b ON b.id = s.batch_id
+     WHERE k.sale_unit_type = 'PIECE_BY_WEIGHT'
+       AND ((s.on_hand_g > 0 AND s.on_hand_units <= 0) OR (s.on_hand_units > 0 AND s.on_hand_g <= 0))
+     ORDER BY b.code, s.location_id LIMIT ${LIMIT + 1}`;
+  return {
     ok: ledger.length === 0 && drift.length === 0,
-    truncated: ledger.length >= 1000 || drift.length >= 1000,
-    ledger: ledger.map((r) => ({
+    truncated: ledger.length > LIMIT || drift.length > LIMIT || pieces.length > LIMIT,
+    ledger: ledger.slice(0, LIMIT).map((r) => ({
       locationId: r.location_id,
       batchId: r.batch_id,
       balanceG: String(r.balance_g),
@@ -70,7 +86,15 @@ export async function reconcile(db: Pick<LedgerDb, '$queryRaw'>): Promise<Reconc
       balanceUnits: String(r.balance_units),
       movementUnits: String(r.movement_units),
     })),
-    batchStatus: drift.map((r) => ({ batchId: r.id, code: r.code, status: r.status, expected: r.expected })),
+    batchStatus: drift
+      .slice(0, LIMIT)
+      .map((r) => ({ batchId: r.id, code: r.code, status: r.status, expected: r.expected })),
+    pieceDrift: pieces.slice(0, LIMIT).map((r) => ({
+      locationId: r.location_id,
+      batchId: r.batch_id,
+      code: r.code,
+      onHandG: String(r.g),
+      onHandUnits: String(r.u),
+    })),
   };
-  return out;
 }

@@ -24,6 +24,10 @@ async function main(): Promise<number> {
     );
     console.log(JSON.stringify(r, null, 2));
     if (r.truncated) console.log('Danh sách lệch dài hơn 1.000 dòng — chỉ in 1.000 dòng đầu mỗi loại.');
+    if (r.pieceDrift.length)
+      console.log(
+        `Cảnh báo: ${r.pieceDrift.length} số dư hàng cân theo quả còn gam mà hết quả (hoặc ngược lại) — kiểm kê để dọn.`,
+      );
     console.log(
       r.ok ? 'Sổ kho khớp: tổng phát sinh = số dư; trạng thái lô đúng.' : 'Sổ kho LỆCH — xem chi tiết ở trên.',
     );

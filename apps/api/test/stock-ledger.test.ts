@@ -91,9 +91,28 @@ describe('FEFO thuần', () => {
       cand({ batchId: 'a', onHandG: 900n, onHandUnits: 3 }),
       cand({ batchId: 'b', onHandG: 3000n, onHandUnits: 10 }),
     ];
-    // trường hợp review: 1.000 gam / 2 quả ⇒ cả 2 quả ở lô a nên gam cũng ở lô a; lô a chỉ có 900 gam và không có lô nào
-    // khác cùng quả để lấy thêm ⇒ thiếu (không cho âm)
-    expect(allocate(ps, 1000n, 2, 'PIECE')).toBeNull();
+    // 1.000 gam / 2 quả: 2 quả ở lô a, lô a chỉ có 900 gam ⇒ 100 gam còn lại lấy thêm ở lô b (chỉ gam) — không từ chối
+    expect(allocate(ps, 1000n, 2, 'PIECE')).toEqual([
+      { batchId: 'a', batchCode: 'a', qtyG: 900n, qtyUnits: 2 },
+      { batchId: 'b', batchCode: 'b', qtyG: 100n, qtyUnits: 0 },
+    ]);
+    // review lần 2: lô "còn quả hết gam" đứng đầu FEFO không chặn đơn hợp lệ
+    const drift = [
+      cand({ batchId: 'a', onHandG: 0n, onHandUnits: 1 }),
+      cand({ batchId: 'b', onHandG: 3000n, onHandUnits: 10 }),
+    ];
+    expect(allocate(drift, 300n, 1, 'PIECE')).toEqual([{ batchId: 'b', batchCode: 'b', qtyG: 300n, qtyUnits: 1 }]);
+    // tổng gam thật sự thiếu ⇒ null; cho âm ⇒ dồn vào lô nhận phần thiếu
+    expect(allocate(ps, 4000n, 2, 'PIECE')).toBeNull();
+    expect(allocate(ps, 4000n, 2, 'PIECE', ps[1])).toEqual([
+      { batchId: 'a', batchCode: 'a', qtyG: 900n, qtyUnits: 2 },
+      { batchId: 'b', batchCode: 'b', qtyG: 3100n, qtyUnits: 0 },
+    ]);
+    // hàng cân theo quả bán theo gam: lô hết gam lấy luôn số quả còn lại
+    expect(allocate(ps, 1000n, 0, 'GRAM_PIECES')).toEqual([
+      { batchId: 'a', batchCode: 'a', qtyG: 900n, qtyUnits: 3 },
+      { batchId: 'b', batchCode: 'b', qtyG: 100n, qtyUnits: 0 },
+    ]);
     // 2 quả 580 gam: đúng lô a, không lô nào bị "quả không gam" hay "gam không quả"
     expect(allocate(ps, 580n, 2, 'PIECE')).toEqual([{ batchId: 'a', batchCode: 'a', qtyG: 580n, qtyUnits: 2 }]);
     // 5 quả 1.500 gam: lô a hết quả ⇒ lấy hết 900 gam; lô b 2 quả lấy phần còn lại 600 gam
@@ -280,13 +299,13 @@ describe('sổ kho trên PostgreSQL thật', () => {
     // tới khi giao dịch 1 commit rồi mới chọn xong
     let picked1!: () => void;
     const gate = new Promise<void>((ok) => (picked1 = ok));
-    let done1 = 0;
     let picked2 = 0;
-    const t1 = sell(req, 600, () => picked1()).then((x) => ((done1 = Date.now()), x));
+    const t1 = sell(req, 600, () => picked1());
     await gate;
+    const gateAt = Date.now();
     const t2 = sell(req, 0, () => (picked2 = Date.now()));
     const [p1, p2] = await Promise.all([t1, t2]);
-    expect(picked2).toBeGreaterThanOrEqual(done1 - 50); // chờ khóa lô, không đọc số dư cũ
+    expect(picked2 - gateAt).toBeGreaterThanOrEqual(500); // chờ khóa lô (giữ 600 ms), không đọc số dư cũ
     // một giao dịch lấy 5.000 lô a + 1.000 lô b; giao dịch kia chỉ còn lô b: 6.000
     const taken = [...p1, ...p2].reduce(
       (m, p) => m.set(p.batchId, (m.get(p.batchId) ?? 0n) + p.qtyG),
@@ -447,6 +466,21 @@ describe('sổ kho trên PostgreSQL thật', () => {
     ]);
     expect(await status(q1)).toBe('DEPLETED'); // hết cả gam lẫn quả — không còn "quả không gam"
     expect((await reconcile(prisma)).ok).toBe(true);
+    // số liệu trôi: lô còn quả hết gam đứng đầu FEFO ⇒ đơn hợp lệ vẫn bán được ở lô sau; đối soát cảnh báo để kiểm kê
+    const piece2 = await newSku('PIECE_BY_WEIGHT');
+    const d1 = await batch(piece2, 900, { units: 3, expiry: addDays(today, 1) });
+    const d2 = await batch(piece2, 3000, { units: 10, expiry: addDays(today, 4) });
+    await sell({ locationId: storeLoc, skuId: piece2, qtyG: 900n, qtyUnits: 2, purpose: 'SALE_POS' });
+    const after = await sell({ locationId: storeLoc, skuId: piece2, qtyG: 300n, qtyUnits: 1, purpose: 'SALE_POS' });
+    expect(after.map((p) => [p.batchId, p.qtyG, p.qtyUnits])).toEqual([[d2, 300n, 1]]);
+    const rep = await reconcile(prisma);
+    expect(rep.ok).toBe(true);
+    expect(rep.pieceDrift).toContainEqual(expect.objectContaining({ batchId: d1, onHandG: '0', onHandUnits: '1' }));
+    // bán theo gam: lô hết gam lấy luôn số quả ⇒ về hết hàng
+    const piece3 = await newSku('PIECE_BY_WEIGHT');
+    const e1 = await batch(piece3, 900, { units: 3, expiry: addDays(today, 1) });
+    await sell({ locationId: storeLoc, skuId: piece3, qtyG: 900n, purpose: 'SALE_POS' });
+    expect(await status(e1)).toBe('DEPLETED');
   });
 
   it('lô ở hai vị trí +500 / −500 ⇒ tổng 0 nhưng còn tồn dương ⇒ không hết hàng', async () => {
@@ -477,6 +511,6 @@ describe('sổ kho trên PostgreSQL thật', () => {
       },
       { isolationLevel: 'RepeatableRead' },
     );
-    expect(ro).toEqual({ ok: true, truncated: false, ledger: [], batchStatus: [] });
+    expect(ro).toMatchObject({ ok: true, truncated: false, ledger: [], batchStatus: [] });
   });
 });

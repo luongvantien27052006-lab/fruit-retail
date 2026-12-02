@@ -542,8 +542,8 @@ BEGIN
      AND NOT (NEW.status = 'CANCELLED' AND OLD.status <> 'CANCELLED') THEN
     RAISE EXCEPTION '%: thông tin hủy chỉ ghi lúc hủy', TG_TABLE_NAME USING ERRCODE = '23514';
   END IF;
-  -- tổng (giá trị lệch / tỷ lệ lệch / tổng giá trị — căn cứ hạn mức duyệt): ngoài phiếu tạm chỉ ghi lúc gửi duyệt / hoàn thành
-  IF OLD.status <> 'DRAFT' AND NOT (NEW.status = 'COMPLETED' AND OLD.status = 'PENDING_APPROVAL')
+  -- tổng (giá trị lệch / tỷ lệ lệch / tổng giá trị — căn cứ hạn mức duyệt): chỉ ghi khi còn phiếu tạm (kể cả cùng lệnh gửi duyệt / hoàn thành thẳng) — người duyệt ký đúng con số đã so hạn mức
+  IF OLD.status <> 'DRAFT'
      AND (to_jsonb(NEW) -> 'variance_value' IS DISTINCT FROM to_jsonb(OLD) -> 'variance_value'
        OR to_jsonb(NEW) -> 'variance_bp' IS DISTINCT FROM to_jsonb(OLD) -> 'variance_bp'
        OR to_jsonb(NEW) -> 'total_value' IS DISTINCT FROM to_jsonb(OLD) -> 'total_value') THEN

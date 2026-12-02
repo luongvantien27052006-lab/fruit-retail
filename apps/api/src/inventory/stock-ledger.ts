@@ -467,7 +467,12 @@ export async function postMovements(db: LedgerDb, ms: MovementInput[], day = vnD
   );
   const withId = ms.map((m) => ({ m, id: uuidv7() }));
   // cùng (vị trí, lô): dòng tăng chèn TRƯỚC dòng giảm — số dư kho tổng không âm tạm giữa hai dòng (trigger chặn từng dòng)
-  const sign = (x: MovementInput) => (x.qtyG > 0n || x.qtyUnits > 0 ? 0 : 1);
+  // ba nhóm: không thành phần âm → trái dấu (vd gam tăng, quả giảm) → không thành phần dương
+  const sign = (x: MovementInput) => {
+    const neg = x.qtyG < 0n || x.qtyUnits < 0;
+    const pos = x.qtyG > 0n || x.qtyUnits > 0;
+    return neg ? (pos ? 1 : 2) : 0;
+  };
   const ordered = [...withId].sort(
     (a, b) =>
       cmp(norm(a.m.locationId), norm(b.m.locationId)) ||

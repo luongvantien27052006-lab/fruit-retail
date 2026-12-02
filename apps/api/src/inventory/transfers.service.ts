@@ -347,6 +347,11 @@ export class TransfersService {
           },
         );
       const have = bal.get(l.batchId) ?? { g: 0n, u: 0 };
+      if (l.sku.saleUnitType === 'PIECE_BY_WEIGHT' && u === 0 && have.u > 0)
+        throw invalid(`Lô ${l.batch.code} còn số quả ở nơi xuất — ghi cả số quả xuất`, {
+          field: 'shipped_units',
+          line_id: l.id,
+        });
       if (have.g < g || have.u < u)
         throw new AppError('STOCK_INSUFFICIENT', `Lô ${l.batch.code} không đủ tồn ở nơi xuất`, { batch: l.batch.code });
       const v = valueOf(l.batch, l.sku.saleUnitType, g, u);
@@ -543,6 +548,7 @@ export class TransfersService {
       }
       const originals = await this.tx.stockMovement.findMany({
         where: { sourceType: 'transfer', sourceId: id, reversalOfId: null, reversedBy: null },
+        orderBy: { id: 'desc' }, // đảo mới nhất trước (nhận rồi mới xuất) — thứ tự xác định, không phụ thuộc kế hoạch truy vấn
       });
       await postMovements(
         this.tx,

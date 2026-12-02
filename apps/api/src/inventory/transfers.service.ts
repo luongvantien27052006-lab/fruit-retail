@@ -765,6 +765,7 @@ export class TransfersService {
     if (!states.includes(r.status))
       throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu không còn sửa được ở trạng thái này', { status: r.status });
     if (version !== undefined && r.version !== version) throw versionConflict(r.version);
+    this.assertFromAllowed(r.fromLocation); // phiếu xuất từ cửa hàng: chỉ Master soạn / sửa
     if (r.status === 'PICKING') await this.requireShip(r);
     else if (!(await this.has('transfer:create', r.fromLocation)) && !(await this.has('transfer:create', r.toLocation)))
       throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền sửa phiếu điều chuyển này');

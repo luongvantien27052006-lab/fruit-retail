@@ -404,6 +404,10 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     expect(err(await sx.post(`/admin/transfers/${id}/cancel`, { version: t.body.version, reason: 'Thử hủy' }))).toEqual(
       [403, 'ACTION_FORBIDDEN'],
     );
+    expect(err(await sx.patch(`/admin/transfers/${id}`, { version: t.body.version, note: 'Sửa' }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
     // phiếu kho → cửa hàng: cửa hàng không đổi nơi xuất thành chính mình
     const r = await request(100);
     expect(

@@ -183,7 +183,8 @@ export function allocate(
       p.qtyG += t;
       g -= t;
     }
-  // còn dư gam ⇒ lấy thêm ở các lô khác theo thứ tự (chỉ gam)
+  // còn dư gam ⇒ lấy thêm ở các lô khác theo thứ tự (chỉ gam; có thể lấy gam của lô còn quả — tổng vẫn đúng, chỉ phân bổ
+  // lại gam giữa các lô; số liệu trôi do đó hiện ở cảnh báo đối soát)
   for (const c of ordered) {
     if (g <= 0n) break;
     const taken = out.find((p) => p.batchId === c.batchId)?.qtyG ?? 0n;
@@ -338,7 +339,7 @@ export async function pickFefoMany(
       r.ripenessStage,
     );
     let target: Pick<Candidate, 'batchId' | 'batchCode'> | null = null;
-    if (p.shortfall) target = shortfallTarget(usable, p.mode) ?? p.fallback;
+    if (p.shortfall) target = shortfallTarget(usable, p.mode) ?? (await stillOpen(db, p.fallback));
     const picks = allocate(usable, r.qtyG, r.qtyUnits, p.mode, target);
     if (!picks || !picks.length)
       throw new AppError('STOCK_INSUFFICIENT', 'Không đủ hàng dùng được tại vị trí này để trừ', { sku: r.skuId });
@@ -355,6 +356,17 @@ export async function pickFefoMany(
 /** Chọn lô FEFO cho một dòng (một mặt hàng). Chứng từ nhiều dòng PHẢI dùng `pickFefoMany` (một lần khóa). */
 export async function pickFefo(db: LedgerDb, r: FefoRequest, day = vnDay()): Promise<BatchPick[]> {
   return (await pickFefoMany(db, [r], day))[0] as BatchPick[];
+}
+
+/** lô dự phòng chọn TRƯỚC khóa: đọc lại sau khóa — đã bị loại bỏ (WRITTEN_OFF) ⇒ không dùng (thiếu hàng), không khóa lại */
+async function stillOpen(
+  db: LedgerDb,
+  fb: Pick<Candidate, 'batchId' | 'batchCode'> | null,
+): Promise<Pick<Candidate, 'batchId' | 'batchCode'> | null> {
+  if (!fb) return null;
+  const r = await db.$queryRaw<{ ok: boolean }[]>`
+    SELECT status <> 'WRITTEN_OFF' AS ok FROM core.inventory_batches WHERE id = ${fb.batchId}::uuid`;
+  return r[0]?.ok ? fb : null;
 }
 
 /** lô nhận phần thiếu: lô dùng được cuối theo FEFO còn tồn ở chiều chính (hàng cân theo quả: còn cả gam lẫn quả) */

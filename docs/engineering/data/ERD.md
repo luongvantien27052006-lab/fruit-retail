@@ -346,6 +346,8 @@ chèn dòng tăng trước dòng giảm (số dư kho tổng — kể cả vị 
 Điều chuyển (CP06 lát 3): `transfers` (FOR UPDATE) → `inventory_batches` (một lượt, id tăng dần) → `stock_balances`.
 Phiếu tạm / thêm dòng **không khóa lô** (gợi ý lô chỉ đọc — `suggestFefo`); bước xuất khóa lô và kiểm lại tồn ⇒ bộ đếm 'CK'
 lấy lúc tạo phiếu không vướng thứ tự khóa lô.
+Kiểm kê (CP06 lát 4): `stocktakes` (FOR UPDATE) → `inventory_batches` (một lượt, id tăng dần — lúc hoàn thành / hủy) →
+`stock_balances`; tạo phiếu / đếm / hủy ngay chỉ đọc số dư, không khóa lô; bộ đếm 'KK' / 'HH' lấy khi chưa giữ khóa lô.
 
 Danh mục & giá (CP04): `skus` (sku_id tăng dần; khóa dòng SKU cả khi chỉ đổi giá cửa hàng / giá đơn vị) → `sku_units` (id) →
 `stores` (`FOR SHARE`, id tăng dần — chặn lưu trữ cửa hàng song song) → `store_prices` (store_id, kể cả INSERT/DELETE) → INSERT `price_change_logs` (lát 3: ghi CUỐI transaction, sau mọi dòng giá của cả lô) (advisory `price:<khóa>`) — **không** ghi log

@@ -10,6 +10,7 @@ import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
 import type { Prisma } from '../generated/prisma/client';
 import { nextCodes, vnDay } from '../common/stock-db';
+import { batchValue, roundDiv } from './valuation';
 import { lockBatches, type MovementInput, postMovements, suggestFefo, usableFor } from './stock-ledger';
 
 export interface TransferLineInput {
@@ -91,12 +92,10 @@ const INCLUDE = {
   },
 } satisfies Prisma.TransferInclude;
 type TransferRow = Prisma.TransferGetPayload<{ include: typeof INCLUDE }>;
-type LineRow = TransferRow['lines'][number];
 type Loc = TransferRow['fromLocation'];
 
 /** gam (≤ 10⁸) ⇒ number trên dây — an toàn tuyệt đối */
 const num = (v: bigint | null) => (v == null ? null : Number(v));
-const roundDiv = (a: bigint, d: bigint) => (a * 2n + d) / (2n * d);
 
 /** chiều số lượng theo kiểu bán: hàng đếm ⇒ đơn vị; hàng cân theo quả ⇒ gam (+ số quả tùy chọn); hàng cân khác ⇒ gam */
 function dims(t: string, g: number | bigint | null | undefined, u: number | null | undefined) {
@@ -106,16 +105,7 @@ function dims(t: string, g: number | bigint | null | undefined, u: number | null
   throw invalid('Mặt hàng dịch vụ không có tồn kho', { field: 'sku_id' });
 }
 
-/** giá trị của một phần lô (tiền hàng + chi phí nhập) theo tỷ lệ lượng nhập; lô chờ giá ⇒ null */
-function valueOf(b: LineRow['batch'], t: string, g: bigint, u: number): bigint | null {
-  if (b.invoiceAmount == null) return null;
-  const count = stockBase(t as SaleUnitType) === 'COUNT';
-  const [num, den] = count ? [BigInt(u), BigInt(b.qtyInUnits)] : [g, b.qtyInG];
-  if (den <= 0n || num === 0n) return 0n;
-  const neg = num < 0n;
-  const v = roundDiv((b.invoiceAmount + b.landedExtraAmount) * (neg ? -num : num), den);
-  return neg ? -v : v;
-}
+const valueOf = batchValue;
 
 /**
  * Điều chuyển (CP06 lát 3 — §5.10, máy trạng thái `transfer.json`). Phiếu tạm → đang soạn → đang vận chuyển (xuất: trừ nơi

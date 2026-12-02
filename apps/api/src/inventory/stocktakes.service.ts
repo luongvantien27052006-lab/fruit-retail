@@ -1,0 +1,806 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { TransactionHost } from '@nestjs-cls/transactional';
+import { ClsService } from 'nestjs-cls';
+import { v7 as uuidv7 } from 'uuid';
+import { escapeLike, stockBase, type SaleUnitType } from '../catalog/catalog-rules';
+import type { Principal } from '../common/access';
+import { ApprovalLimitsService } from '../common/approval-limits.service';
+import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
+import { AppError } from '../common/errors';
+import type { RequestStore } from '../common/request-context';
+import { ScopeService } from '../common/scope.service';
+import { nextCodes, vnDay } from '../common/stock-db';
+import type { Prisma } from '../generated/prisma/client';
+import { lockBatches, type MovementInput, postMovements } from './stock-ledger';
+import { batchValue } from './valuation';
+
+export interface StocktakeCreate {
+  location_id: string;
+  /** bỏ trống ⇒ mọi mặt hàng còn tồn ở vị trí (kiểm toàn bộ); có ⇒ kiểm xoay vòng / kiểm nhanh các mặt hàng này */
+  sku_ids?: string[];
+  blind?: boolean;
+  note?: string | null;
+}
+export interface CountInput {
+  counted_g?: number;
+  counted_units?: number;
+  explanation?: string | null;
+}
+export interface SpoilInput {
+  qty_g?: number;
+  qty_units?: number;
+  reason_code: string;
+  note?: string | null;
+}
+export interface StocktakeListQuery {
+  status?: 'DRAFT' | 'PENDING_APPROVAL' | 'COMPLETED' | 'CANCELLED';
+  location_id?: string;
+  q?: string;
+  limit: number;
+  after?: string;
+}
+export type LineGroup = 'ALL' | 'MATCHED' | 'VARIANCE' | 'UNCOUNTED';
+
+const MAX_LINES = 2000;
+const DAY_MS = 86_400_000;
+const LOC = {
+  select: { id: true, code: true, name: true, type: true, storeId: true, warehouseId: true, archivedAt: true },
+};
+const INCLUDE = {
+  location: LOC,
+  creator: { select: { id: true, email: true, staff: { select: { fullName: true } } } },
+  lines: {
+    orderBy: [{ sku: { skuCode: 'asc' } }, { batch: { receivedAt: 'asc' } }, { id: 'asc' }],
+    include: {
+      batch: {
+        select: {
+          id: true,
+          code: true,
+          expiryDate: true,
+          receivedAt: true,
+          qtyInG: true,
+          qtyInUnits: true,
+          invoiceAmount: true,
+          landedExtraAmount: true,
+        },
+      },
+      sku: { select: { id: true, skuCode: true, name: true, saleUnitType: true, shrinkNormBpsWeek: true } },
+    },
+  },
+  spoilages: { select: { id: true, code: true, status: true, reasonCode: true }, orderBy: { code: 'asc' } },
+} satisfies Prisma.StocktakeInclude;
+type Row = Prisma.StocktakeGetPayload<{ include: typeof INCLUDE }>;
+type LineRow = Row['lines'][number];
+type Loc = Row['location'];
+
+const num = (v: bigint | null) => (v == null ? null : Number(v));
+
+/** chiều số lượng theo kiểu bán: hàng đếm ⇒ đơn vị; hàng cân theo quả ⇒ gam (+ số quả); hàng cân khác ⇒ gam */
+function dims(t: string, g: number | undefined, u: number | undefined) {
+  const base = stockBase(t as SaleUnitType);
+  if (base === 'COUNT') {
+    if (g) throw invalid('Hàng đếm ghi theo số đơn vị (không theo gam)', { field: 'counted_g' });
+    return { g: 0n, u: u ?? 0 };
+  }
+  if (base === 'GRAM') {
+    if (u && t !== 'PIECE_BY_WEIGHT') throw invalid('Hàng cân ghi theo gam', { field: 'counted_units' });
+    return { g: BigInt(g ?? 0), u: t === 'PIECE_BY_WEIGHT' ? (u ?? 0) : 0 };
+  }
+  throw invalid('Mặt hàng dịch vụ không có tồn kho', { field: 'sku_id' });
+}
+
+/** lệch của dòng = đếm − (sổ − hủy ngay); chưa đếm ⇒ null */
+function lineVariance(
+  l: Pick<LineRow, 'countedG' | 'countedUnits' | 'bookG' | 'bookUnits' | 'spoiledG' | 'spoiledUnits'>,
+) {
+  if (l.countedG == null || l.countedUnits == null) return null;
+  return { g: l.countedG - (l.bookG - l.spoiledG), u: l.countedUnits - (l.bookUnits - l.spoiledUnits) };
+}
+
+/**
+ * Kiểm kê (CP06 lát 4 — §5.7, §2.3, T20 / T21 / T28 / T30). Phiếu tạm: chụp danh sách lô còn tồn ở vị trí; đếm từng lô (quét
+ * tem) hoặc theo mặt hàng (lệch phân về lô nhận sớm nhất trước); mỗi lần đếm chụp lại tồn sổ của lô ĐÚNG lúc đếm (hàng bán
+ * sau đó không thành lệch). Đếm mù: người không có quyền duyệt kiểm kê không thấy tồn sổ / lệch khi phiếu còn tạm. "Hủy
+ * ngay" (T30): phần hàng hỏng tách sang phiếu hủy tạm liên kết, không tính vào hao hụt.
+ *
+ * Gửi: tính lệch, giá trị, trong / ngoài định mức (định mức %/tuần của mặt hàng × số tuần từ lần kiểm trước, tối thiểu 1).
+ * Mọi dòng trong định mức ⇒ tự hoàn thành, ghi "hao hụt tự nhiên" (T20). Có dòng ngoài định mức ⇒ bắt buộc giải trình
+ * dòng đó + chờ duyệt (T21): người duyệt ≠ người tạo, có `stocktake:approve` ở vị trí, trong hạn mức STOCKTAKE_ADJUST
+ * (giá trị lệch ngoài định mức so với giá trị tồn sổ). Hoàn thành ghi `STOCKTAKE_ADJ`. Hủy phiếu đã hoàn thành (Master)
+ * ⇒ bút toán đảo (T28). Khóa: phiếu (FOR UPDATE) → lô (một lượt, id tăng dần) → số dư → bộ đếm mã cuối cùng.
+ */
+@Injectable()
+export class StocktakesService {
+  constructor(
+    @Inject(TransactionHost) private readonly txHost: Tx,
+    private readonly ao: AuditOutboxService,
+    private readonly scope: ScopeService,
+    private readonly limits: ApprovalLimitsService,
+    private readonly cls: ClsService<RequestStore>,
+  ) {}
+
+  private get tx() {
+    return this.txHost.tx;
+  }
+  private principal(): Principal {
+    const p = this.cls.get('principal');
+    if (!p) throw new AppError('AUTHENTICATION_REQUIRED', 'Cần đăng nhập');
+    return p;
+  }
+  private isMaster() {
+    return this.principal().userType === 'MASTER';
+  }
+
+  // ───────────────────────────── đọc ─────────────────────────────
+
+  async list(q: StocktakeListQuery) {
+    const locW = await this.readableWhere();
+    const rows = await this.tx.stocktake.findMany({
+      where: {
+        ...(locW ? { location: locW } : {}),
+        ...(q.location_id ? { locationId: q.location_id } : {}),
+        ...(q.status ? { status: q.status } : {}),
+        ...(q.q ? { code: { contains: escapeLike(q.q.toUpperCase()) } } : {}),
+        ...(q.after ? { id: { lt: q.after } } : {}),
+      },
+      orderBy: { id: 'desc' },
+      take: q.limit + 1,
+      include: INCLUDE,
+    });
+    const page = rows.slice(0, q.limit);
+    const items = [];
+    for (const r of page) items.push(this.wire(r, await this.canSeeBook(r.location), 'ALL', false));
+    return { items, next_after: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null };
+  }
+
+  async get(id: string, group: LineGroup = 'ALL') {
+    const r = await this.tx.stocktake.findUnique({ where: { id }, include: INCLUDE });
+    if (!r || !(await this.canRead(r.location))) throw notFound();
+    return this.wire(r, await this.canSeeBook(r.location), group, true);
+  }
+
+  // ───────────────────────────── phiếu tạm ─────────────────────────────
+
+  async create(b: StocktakeCreate) {
+    const p = this.principal();
+    const loc = await this.tx.location.findUnique({ where: { id: b.location_id }, ...LOC });
+    if (!loc || !(await this.has('stocktake:create', loc)))
+      throw invalid('Không tìm thấy vị trí trong phạm vi của bạn', { field: 'location_id' });
+    if (loc.archivedAt || loc.type === 'IN_TRANSIT')
+      throw invalid('Không kiểm kê vị trí đã lưu trữ hoặc vị trí "đang vận chuyển"', { field: 'location_id' });
+    const skuIds = b.sku_ids?.length ? [...new Set(b.sku_ids)] : null;
+    // danh sách lô còn tồn (hoặc âm tạm) — chỉ đọc, không khóa lô (tồn sổ chụp lại lúc đếm từng dòng)
+    const bal = await this.tx.stockBalance.findMany({
+      where: {
+        locationId: loc.id,
+        ...(skuIds ? { skuId: { in: skuIds } } : {}),
+        OR: [{ onHandG: { not: 0 } }, { onHandUnits: { not: 0 } }],
+      },
+      select: { batchId: true, skuId: true, onHandG: true, onHandUnits: true, sku: { select: { saleUnitType: true } } },
+    });
+    const rows = bal.filter((x) => stockBase(x.sku.saleUnitType as SaleUnitType) !== 'NONE');
+    if (!rows.length) throw invalid('Vị trí không có hàng tồn để kiểm (của các mặt hàng đã chọn)');
+    if (rows.length > MAX_LINES) throw invalid(`Một phiếu kiểm kê tối đa ${MAX_LINES} lô — chia theo mặt hàng`);
+    const id = uuidv7();
+    const [code] = await nextCodes(this.tx, 'KK', 1); // chưa giữ khóa lô nào ⇒ an toàn
+    await this.tx.stocktake.create({
+      data: {
+        id,
+        code: code as string,
+        locationId: loc.id,
+        blind: b.blind ?? true,
+        note: b.note ?? null,
+        createdBy: p.userId,
+      },
+    });
+    await this.tx.stocktakeLine.createMany({
+      data: rows.map((x) => ({
+        id: uuidv7(),
+        stocktakeId: id,
+        batchId: x.batchId,
+        skuId: x.skuId,
+        bookG: x.onHandG,
+        bookUnits: x.onHandUnits,
+      })),
+    });
+    const r = await this.load(id);
+    await this.audit('stocktake.create', r);
+    return this.wire(r, await this.canSeeBook(r.location), 'ALL', true);
+  }
+
+  /** thêm lô vào phiếu (hàng có thật mà sổ không có ở vị trí — vd chuyển tới chưa ghi) */
+  async addLine(id: string, version: number, batchId: string) {
+    const r = await this.lockDraft(id, version);
+    if (r.lines.some((l) => l.batchId === batchId)) throw invalid('Lô đã có trên phiếu', { field: 'batch_id' });
+    if (r.lines.length >= MAX_LINES) throw invalid(`Một phiếu kiểm kê tối đa ${MAX_LINES} lô`);
+    const b = await this.tx.inventoryBatch.findUnique({
+      where: { id: batchId },
+      select: { id: true, skuId: true, status: true, sku: { select: { saleUnitType: true } } },
+    });
+    if (!b || b.status === 'WRITTEN_OFF' || stockBase(b.sku.saleUnitType as SaleUnitType) === 'NONE')
+      throw invalid('Không tìm thấy lô còn quản lý tồn', { field: 'batch_id' });
+    const cur = await this.bookOf(r.locationId, [batchId]);
+    const c = cur.get(batchId) ?? { g: 0n, u: 0 };
+    await this.tx.stocktakeLine.create({
+      data: { id: uuidv7(), stocktakeId: id, batchId, skuId: b.skuId, bookG: c.g, bookUnits: c.u },
+    });
+    return this.bump(id, 'stocktake.line_add');
+  }
+
+  async removeLine(id: string, lineId: string, version: number) {
+    const r = await this.lockDraft(id, version);
+    const l = r.lines.find((x) => x.id === lineId);
+    if (!l) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng kiểm kê');
+    if (l.spoiledG > 0n || l.spoiledUnits > 0)
+      throw invalid('Dòng đã có hàng "hủy ngay" — xóa phiếu hủy tạm liên kết trước', { field: 'line_id' });
+    await this.tx.fileLink.deleteMany({ where: { ownerType: 'stocktake_line', ownerId: lineId } });
+    await this.tx.stocktakeLine.delete({ where: { id: lineId } });
+    return this.bump(id, 'stocktake.line_remove');
+  }
+
+  /** đếm một lô (quét tem): ghi số đếm + chụp lại tồn sổ đúng lúc đếm; số đếm = hàng còn lại SAU khi đã tách "hủy ngay" */
+  async count(id: string, lineId: string, version: number, c: CountInput) {
+    const p = this.principal();
+    const r = await this.lockDraft(id, version);
+    const l = r.lines.find((x) => x.id === lineId);
+    if (!l) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng kiểm kê');
+    const data: Prisma.StocktakeLineUpdateInput = {};
+    if (c.counted_g !== undefined || c.counted_units !== undefined) {
+      const d = dims(l.sku.saleUnitType, c.counted_g, c.counted_units);
+      const cur = (await this.bookOf(r.locationId, [l.batchId])).get(l.batchId) ?? { g: 0n, u: 0 };
+      Object.assign(data, {
+        countedG: d.g,
+        countedUnits: d.u,
+        countedBy: p.userId,
+        bookG: cur.g,
+        bookUnits: cur.u,
+      });
+    }
+    if (c.explanation !== undefined) data.explanation = c.explanation?.trim() || null;
+    if (!Object.keys(data).length) throw invalid('Cần số đếm hoặc giải trình');
+    await this.tx.stocktakeLine.update({ where: { id: lineId }, data });
+    return this.bump(id, 'stocktake.count');
+  }
+
+  /**
+   * Đếm theo mặt hàng (không quét tem lô): tổng đếm phân về các lô của mặt hàng trên phiếu — thiếu trừ dần từ lô nhận sớm
+   * nhất (§5.7 "phân về lô cũ nhất trước"), thừa cộng vào lô nhận gần nhất. Tồn sổ các lô chụp lại đúng lúc đếm.
+   */
+  async countSku(id: string, version: number, skuId: string, c: CountInput) {
+    const p = this.principal();
+    const r = await this.lockDraft(id, version);
+    const ls = r.lines.filter((x) => x.skuId === skuId);
+    if (!ls.length) throw invalid('Mặt hàng không có lô nào trên phiếu', { field: 'sku_id' });
+    const t = (ls[0] as LineRow).sku.saleUnitType;
+    const d = dims(t, c.counted_g, c.counted_units);
+    const cur = await this.bookOf(
+      r.locationId,
+      ls.map((x) => x.batchId),
+    );
+    // lô nhận sớm nhất trước (thứ tự INCLUDE)
+    const exp = ls.map((x) => {
+      const b = cur.get(x.batchId) ?? { g: 0n, u: 0 };
+      return { l: x, book: b, g: b.g - x.spoiledG, u: b.u - x.spoiledUnits };
+    });
+    const spread = (total: bigint, pick: (e: (typeof exp)[number]) => bigint): bigint[] => {
+      const base = exp.map((e) => (pick(e) > 0n ? pick(e) : 0n));
+      let delta = total - base.reduce((a, x) => a + x, 0n);
+      if (delta > 0n) base[base.length - 1] = (base[base.length - 1] as bigint) + delta;
+      for (let i = 0; delta < 0n && i < base.length; i++) {
+        const take = (base[i] as bigint) < -delta ? (base[i] as bigint) : -delta;
+        base[i] = (base[i] as bigint) - take;
+        delta += take;
+      }
+      return base;
+    };
+    const gs = spread(d.g, (e) => e.g);
+    const us = spread(BigInt(d.u), (e) => BigInt(e.u));
+    for (const [i, e] of exp.entries())
+      await this.tx.stocktakeLine.update({
+        where: { id: e.l.id },
+        data: {
+          countedG: gs[i] as bigint,
+          countedUnits: Number(us[i]),
+          countedBy: p.userId,
+          bookG: e.book.g,
+          bookUnits: e.book.u,
+          ...(c.explanation !== undefined ? { explanation: c.explanation?.trim() || null } : {}),
+        },
+      });
+    return this.bump(id, 'stocktake.count_sku');
+  }
+
+  /**
+   * "Hủy ngay" khi đang kiểm (T30): tách lượng hỏng của lô sang phiếu hủy TẠM liên kết (một phiếu mỗi lý do) — lượng này
+   * không tính vào hao hụt kiểm kê; phiếu hủy đi luồng duyệt của hủy hàng (lát 5) mới trừ kho.
+   */
+  async spoilNow(id: string, lineId: string, version: number, s: SpoilInput) {
+    const p = this.principal();
+    const r = await this.lockDraft(id, version);
+    if (!(await this.has('spoilage:create', r.location)))
+      throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền tạo phiếu hủy hàng ở vị trí này');
+    const l = r.lines.find((x) => x.id === lineId);
+    if (!l) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng kiểm kê');
+    const reason = await this.tx.reasonCode.findFirst({
+      where: { group: 'SPOILAGE', code: s.reason_code },
+      select: { code: true, requiresNote: true },
+    });
+    if (!reason) throw invalid('Lý do hủy không hợp lệ', { field: 'reason_code' });
+    if (reason.requiresNote && !s.note?.trim()) throw invalid('Lý do này cần ghi chú', { field: 'note' });
+    const d = dims(l.sku.saleUnitType, s.qty_g, s.qty_units);
+    if (d.g <= 0n && d.u <= 0) throw invalid('Lượng hủy phải lớn hơn 0', { field: 'qty_g' });
+    const cur = (await this.bookOf(r.locationId, [l.batchId])).get(l.batchId) ?? { g: 0n, u: 0 };
+    if (l.spoiledG + d.g > (cur.g > 0n ? cur.g : 0n) || l.spoiledUnits + d.u > (cur.u > 0 ? cur.u : 0))
+      throw invalid('Lượng hủy vượt tồn sổ của lô ở vị trí này', { field: 'qty_g' });
+    let log = r.spoilages.find((x) => x.status === 'DRAFT' && x.reasonCode === reason.code);
+    if (!log) {
+      const [code] = await nextCodes(this.tx, 'HH', 1); // bộ đếm cuối cùng (không khóa lô nào)
+      const sid = uuidv7();
+      await this.tx.spoilageLog.create({
+        data: {
+          id: sid,
+          code: code as string,
+          locationId: r.locationId,
+          stocktakeId: id,
+          reasonCode: reason.code,
+          note: s.note?.trim() || null,
+          createdBy: p.userId,
+        },
+      });
+      log = { id: sid, code: code as string, status: 'DRAFT', reasonCode: reason.code };
+    }
+    const existing = await this.tx.spoilageLine.findUnique({
+      where: { spoilageId_batchId: { spoilageId: log.id, batchId: l.batchId } },
+    });
+    if (existing)
+      await this.tx.spoilageLine.update({
+        where: { id: existing.id },
+        data: { qtyG: existing.qtyG + d.g, qtyUnits: existing.qtyUnits + d.u },
+      });
+    else
+      await this.tx.spoilageLine.create({
+        data: { id: uuidv7(), spoilageId: log.id, batchId: l.batchId, skuId: l.skuId, qtyG: d.g, qtyUnits: d.u },
+      });
+    await this.tx.stocktakeLine.update({
+      where: { id: lineId },
+      data: { spoiledG: l.spoiledG + d.g, spoiledUnits: l.spoiledUnits + d.u },
+    });
+    return this.bump(id, 'stocktake.spoil_now', { spoilage: log.code, batch: l.batch.code });
+  }
+
+  /** xóa phiếu tạm (người tạo, hoặc người có quyền duyệt ở vị trí): xóa luôn phiếu hủy TẠM liên kết */
+  async remove(id: string) {
+    const r = await this.lockDraft(id, undefined);
+    if (r.createdBy !== this.principal().userId && !(await this.canSeeBook(r.location)))
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo hoặc người duyệt kiểm kê được xóa phiếu tạm');
+    if (r.spoilages.some((x) => x.status !== 'DRAFT'))
+      throw new AppError(
+        'INVALID_STATE_TRANSITION',
+        'Phiếu có phiếu hủy liên kết đã gửi duyệt / hoàn thành — không xóa được; hoàn thành hoặc giữ phiếu kiểm',
+      );
+    const drafts = r.spoilages.map((x) => x.id);
+    if (drafts.length) {
+      const sl = await this.tx.spoilageLine.findMany({ where: { spoilageId: { in: drafts } }, select: { id: true } });
+      await this.tx.fileLink.deleteMany({
+        where: { ownerType: 'spoilage_line', ownerId: { in: sl.map((x) => x.id) } },
+      });
+      await this.tx.fileLink.deleteMany({ where: { ownerType: 'spoilage_log', ownerId: { in: drafts } } });
+      await this.tx.spoilageLog.deleteMany({ where: { id: { in: drafts } } });
+    }
+    await this.tx.fileLink.deleteMany({
+      where: { ownerType: 'stocktake_line', ownerId: { in: r.lines.map((l) => l.id) } },
+    });
+    await this.tx.fileLink.deleteMany({ where: { ownerType: 'stocktake', ownerId: id } });
+    await this.tx.stocktake.delete({ where: { id } });
+    await this.audit('stocktake.delete', r, { spoilages_deleted: r.spoilages.map((x) => x.code) });
+    return { id, deleted: true };
+  }
+
+  // ───────────────────────────── gửi / duyệt / hủy ─────────────────────────────
+
+  /**
+   * Gửi: mọi dòng phải đã đếm (hoặc xóa khỏi phiếu). Tính lệch / giá trị / định mức (ghi khi phiếu còn tạm). Trong định
+   * mức hết ⇒ hoàn thành luôn (T20); có dòng ngoài định mức ⇒ dòng đó phải có giải trình, phiếu chờ duyệt (T21).
+   */
+  async submit(id: string, version: number) {
+    const p = this.principal();
+    const r = await this.lockDraft(id, version);
+    if (!r.lines.length) throw invalid('Phiếu chưa có dòng');
+    const left = r.lines.filter((l) => l.countedG == null);
+    if (left.length)
+      throw invalid(`Còn ${left.length} lô chưa đếm — đếm hoặc bỏ khỏi phiếu trước khi gửi`, {
+        uncounted: left.map((l) => l.batch.code),
+      });
+    const since = await this.lastCountedAt(
+      r.locationId,
+      r.lines.map((l) => l.batchId),
+    );
+    const now = Date.now();
+    let total = 0n;
+    let bookValue = 0n;
+    const missing: string[] = [];
+    let outValue = 0n;
+    let outUnknown = false;
+    let anyOut = false;
+    for (const l of r.lines) {
+      const v = lineVariance(l) as { g: bigint; u: number };
+      const count = stockBase(l.sku.saleUnitType as SaleUnitType) === 'COUNT';
+      const expected = count ? BigInt(l.bookUnits - l.spoiledUnits) : l.bookG - l.spoiledG;
+      const diff = count ? BigInt(v.u) : v.g;
+      const from = since.get(l.batchId);
+      const weeks = BigInt(Math.max(1, Math.ceil((now - (from?.getTime() ?? now)) / (7 * DAY_MS))));
+      const norm = BigInt(l.sku.shrinkNormBpsWeek ?? 0);
+      // lệch (thiếu hay thừa) trong định mức: |lệch| × 10.000 ≤ tồn kỳ vọng × định mức × số tuần; lệch số quả của hàng
+      // cân theo quả không xét định mức (gam là chiều chính)
+      const abs = diff < 0n ? -diff : diff;
+      const within = diff === 0n || (expected > 0n && abs * 10_000n <= expected * norm * weeks);
+      const value = batchValue(l.batch, l.sku.saleUnitType, v.g, v.u);
+      const bv = batchValue(
+        l.batch,
+        l.sku.saleUnitType,
+        l.bookG - l.spoiledG > 0n ? l.bookG - l.spoiledG : 0n,
+        Math.max(0, l.bookUnits - l.spoiledUnits),
+      );
+      total += value ?? 0n;
+      bookValue += bv ?? 0n;
+      if (!within) {
+        anyOut = true;
+        if (!l.explanation) missing.push(l.batch.code);
+        if (value == null) outUnknown = true;
+        else outValue += value < 0n ? -value : value;
+      }
+      await this.tx.stocktakeLine.update({
+        where: { id: l.id },
+        data: { varianceG: v.g, varianceUnits: v.u, varianceValue: value, withinNorm: within },
+      });
+    }
+    if (missing.length)
+      throw invalid(`Lệch ngoài định mức — bắt buộc giải trình các lô: ${missing.join(', ')}`, {
+        field: 'explanation',
+        batches: missing,
+      });
+    const allWithin = !anyOut;
+    const bp = bookValue > 0n ? Number((total * 10_000n) / bookValue) : null;
+    await this.tx.stocktake.update({
+      where: { id },
+      data: {
+        varianceValue: total,
+        varianceBp: bp == null ? null : Math.max(-1_000_000, Math.min(1_000_000, bp)),
+        ...(allWithin ? { status: 'COMPLETED', completedBy: p.userId } : { status: 'PENDING_APPROVAL' }),
+        version: { increment: 1 },
+      },
+    });
+    if (allWithin) await this.post(id, 'NATURAL_SHRINK');
+    const out = await this.load(id);
+    await this.audit(allWithin ? 'stocktake.complete' : 'stocktake.submit', out, {
+      variance_value: total.toString(),
+      out_of_norm_value: outUnknown ? null : outValue.toString(),
+      auto_approved: allWithin,
+    });
+    return this.wire(out, await this.canSeeBook(out.location), 'ALL', true);
+  }
+
+  /** Trả về phiếu tạm để đếm lại / bổ sung giải trình (người duyệt). */
+  async reject(id: string, version: number, reason: string) {
+    const r = await this.lockState(id, version, 'PENDING_APPROVAL');
+    await this.requireApprover(r);
+    await this.tx.stocktake.update({ where: { id }, data: { status: 'DRAFT', version: { increment: 1 } } });
+    const out = await this.load(id);
+    await this.ao.recordAudit({
+      action: 'stocktake.reject',
+      resourceType: 'stocktake',
+      resourceId: id,
+      reason,
+      after: { code: out.code, status: out.status },
+    });
+    return this.wire(out, true, 'ALL', true);
+  }
+
+  /** Duyệt (T21): người duyệt ≠ người tạo, quyền duyệt ở vị trí, trong hạn mức điều chỉnh kiểm kê. Ghi điều chỉnh. */
+  async approve(id: string, version: number) {
+    const p = this.principal();
+    const r = await this.lockState(id, version, 'PENDING_APPROVAL');
+    await this.requireApprover(r);
+    if (r.createdBy === p.userId) throw new AppError('ACTION_FORBIDDEN', 'Người duyệt phải khác người tạo phiếu');
+    let outValue = 0n;
+    let unknown = false;
+    let bookValue = 0n;
+    for (const l of r.lines) {
+      const bv = batchValue(
+        l.batch,
+        l.sku.saleUnitType,
+        l.bookG - l.spoiledG > 0n ? l.bookG - l.spoiledG : 0n,
+        Math.max(0, l.bookUnits - l.spoiledUnits),
+      );
+      bookValue += bv ?? 0n;
+      if (l.withinNorm) continue;
+      if (l.varianceValue == null) unknown = true;
+      else outValue += l.varianceValue < 0n ? -l.varianceValue : l.varianceValue;
+    }
+    // giá trị không xác định (lô chờ giá) ⇒ không so được hạn mức ⇒ chỉ vai trò không giới hạn (Master) duyệt được
+    const d = await this.limits.check(p, {
+      action: 'STOCKTAKE_ADJUST',
+      ...(unknown ? {} : { amount: outValue }),
+      base: bookValue,
+    });
+    if (!d.allowed)
+      throw new AppError('ACTION_FORBIDDEN', 'Giá trị lệch vượt hạn mức duyệt của bạn — chuyển Master duyệt', {
+        reason: d.reason,
+        out_of_norm_value: unknown ? null : outValue.toString(),
+      });
+    await this.tx.stocktake.update({
+      where: { id },
+      data: { status: 'COMPLETED', approvedBy: p.userId, completedBy: p.userId, version: { increment: 1 } },
+    });
+    await this.post(id, 'STOCKTAKE_APPROVED');
+    const out = await this.load(id);
+    await this.audit('stocktake.approve', out, { out_of_norm_value: unknown ? null : outValue.toString() });
+    return this.wire(out, true, 'ALL', true);
+  }
+
+  /** Hủy phiếu đã hoàn thành (T28, chỉ Master): đảo mọi điều chỉnh — tồn quay về như trước khi kiểm. */
+  async cancel(id: string, version: number, reason: string) {
+    const p = this.principal();
+    if (!this.isMaster()) throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được hủy phiếu kiểm kê đã hoàn thành');
+    const r = await this.lockState(id, version, 'COMPLETED');
+    await lockBatches(
+      this.tx,
+      r.lines.map((l) => l.batchId),
+    );
+    const originals = await this.tx.stockMovement.findMany({
+      where: { sourceType: 'stocktake', sourceId: id, reversalOfId: null, reversedBy: null },
+      orderBy: { id: 'desc' },
+    });
+    await postMovements(
+      this.tx,
+      originals.map((m) => ({
+        locationId: m.locationId,
+        batchId: m.batchId,
+        skuId: m.skuId,
+        movementType: m.movementType,
+        qtyG: -m.qtyG,
+        qtyUnits: -m.qtyUnits,
+        costAmount: m.costAmount == null ? null : -m.costAmount,
+        sourceType: m.sourceType,
+        sourceId: m.sourceId,
+        sourceLineId: m.sourceLineId,
+        reversalOfId: m.id,
+        reasonCode: 'STOCKTAKE_CANCELLED',
+        createdBy: p.userId,
+      })),
+      vnDay(),
+    );
+    await this.tx.stocktake.update({
+      where: { id },
+      data: { status: 'CANCELLED', cancelledBy: p.userId, cancelReason: reason, version: { increment: 1 } },
+    });
+    const out = await this.load(id);
+    await this.ao.recordAudit({
+      action: 'stocktake.cancel',
+      resourceType: 'stocktake',
+      resourceId: id,
+      reason,
+      after: { code: out.code, reversed_movements: originals.length },
+    });
+    return this.wire(out, true, 'ALL', true);
+  }
+
+  // ───────────────────────────── nội bộ ─────────────────────────────
+
+  /** ghi điều chỉnh kiểm kê (lệch ≠ 0) — khóa mọi lô một lượt trước */
+  private async post(id: string, reasonCode: string) {
+    const r = await this.load(id);
+    const p = this.principal();
+    await lockBatches(
+      this.tx,
+      r.lines.map((l) => l.batchId),
+    );
+    const ms: MovementInput[] = r.lines
+      .filter((l) => (l.varianceG ?? 0n) !== 0n || (l.varianceUnits ?? 0) !== 0)
+      .map((l) => ({
+        locationId: r.locationId,
+        batchId: l.batchId,
+        skuId: l.skuId,
+        movementType: 'STOCKTAKE_ADJ',
+        qtyG: l.varianceG ?? 0n,
+        qtyUnits: l.varianceUnits ?? 0,
+        costAmount: l.varianceValue,
+        sourceType: 'stocktake',
+        sourceId: id,
+        sourceLineId: l.id,
+        reasonCode: l.withinNorm ? 'NATURAL_SHRINK' : reasonCode,
+        createdBy: p.userId,
+      }));
+    if (ms.length) await postMovements(this.tx, ms, vnDay());
+  }
+
+  /** mốc tính định mức của từng lô ở vị trí: lần kiểm hoàn thành gần nhất có lô này, nếu chưa từng ⇒ lúc lô tới vị trí */
+  private async lastCountedAt(locationId: string, batchIds: string[]): Promise<Map<string, Date>> {
+    const rows = await this.tx.$queryRaw<{ batch_id: string; at: Date | null }[]>`
+      SELECT b.id AS batch_id,
+             COALESCE(
+               (SELECT max(s.completed_at) FROM core.stocktake_lines l JOIN core.stocktakes s ON s.id = l.stocktake_id
+                 WHERE s.location_id = ${locationId}::uuid AND s.status = 'COMPLETED' AND l.batch_id = b.id),
+               (SELECT min(m.created_at) FROM core.stock_movements m
+                 WHERE m.location_id = ${locationId}::uuid AND m.batch_id = b.id)) AS at
+        FROM unnest(${batchIds}::uuid[]) AS b(id)`;
+    return new Map(rows.filter((x) => x.at).map((x) => [x.batch_id, x.at as Date]));
+  }
+
+  private async bookOf(locationId: string, batchIds: string[]) {
+    const rows = await this.tx.stockBalance.findMany({
+      where: { locationId, batchId: { in: batchIds } },
+      select: { batchId: true, onHandG: true, onHandUnits: true },
+    });
+    return new Map(rows.map((x) => [x.batchId, { g: x.onHandG, u: x.onHandUnits }]));
+  }
+
+  private has(permission: string, loc: { storeId: string | null; warehouseId: string | null }) {
+    return this.scope.hasLocation(permission, loc);
+  }
+  private async canRead(loc: Loc) {
+    return (await this.has('stocktake:create', loc)) || (await this.has('stocktake:approve', loc));
+  }
+  /** thấy tồn sổ / lệch khi phiếu còn tạm (đếm mù cho người chỉ có quyền đếm) */
+  private async canSeeBook(loc: Loc) {
+    return this.isMaster() || (await this.has('stocktake:approve', loc));
+  }
+  private async requireApprover(r: Row) {
+    if (!(await this.canSeeBook(r.location)))
+      throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền duyệt kiểm kê ở vị trí này');
+  }
+
+  private async readableWhere(): Promise<Prisma.LocationWhereInput | null> {
+    const stores = new Set<string>();
+    const whs = new Set<string>();
+    let allStores = false;
+    let allWhs = false;
+    for (const code of ['stocktake:create', 'stocktake:approve']) {
+      const st = await this.scope.stores(code);
+      const wh = await this.scope.warehouses(code);
+      if (st === 'ALL') allStores = true;
+      else st.forEach((x) => stores.add(x));
+      if (wh === 'ALL') allWhs = true;
+      else wh.forEach((x) => whs.add(x));
+    }
+    if (allStores && allWhs) return null;
+    return {
+      OR: [
+        allStores ? { storeId: { not: null } } : { storeId: { in: [...stores] } },
+        allWhs ? { warehouseId: { not: null } } : { warehouseId: { in: [...whs] } },
+      ],
+    };
+  }
+
+  private async lockAny(id: string) {
+    const locked = await this.tx.$queryRaw<
+      { id: string }[]
+    >`SELECT id FROM core.stocktakes WHERE id = ${id}::uuid FOR UPDATE`;
+    if (!locked.length) throw notFound();
+    const r = await this.load(id);
+    if (!(await this.canRead(r.location))) throw notFound();
+    return r;
+  }
+  private async lockState(id: string, version: number, status: Row['status']) {
+    const r = await this.lockAny(id);
+    if (r.status !== status)
+      throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu không ở trạng thái phù hợp cho thao tác này', {
+        status: r.status,
+        expected: status,
+      });
+    if (r.version !== version) throw versionConflict(r.version);
+    return r;
+  }
+  private async lockDraft(id: string, version: number | undefined) {
+    const r = await this.lockAny(id);
+    if (r.status !== 'DRAFT')
+      throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu kiểm kê không còn là phiếu tạm', { status: r.status });
+    if (version !== undefined && r.version !== version) throw versionConflict(r.version);
+    if (!(await this.has('stocktake:create', r.location)) && !(await this.canSeeBook(r.location)))
+      throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền kiểm kê ở vị trí này');
+    return r;
+  }
+
+  private async bump(id: string, action: string, extra: Record<string, unknown> = {}) {
+    await this.tx.stocktake.update({ where: { id }, data: { version: { increment: 1 } } });
+    const r = await this.load(id);
+    await this.audit(action, r, extra);
+    return this.wire(r, await this.canSeeBook(r.location), 'ALL', true);
+  }
+  private load(id: string): Promise<Row> {
+    return this.tx.stocktake.findUniqueOrThrow({ where: { id }, include: INCLUDE });
+  }
+  private audit(action: string, r: Row, extra: Record<string, unknown> = {}) {
+    return this.ao.recordAudit({
+      action,
+      resourceType: 'stocktake',
+      resourceId: r.id,
+      after: { code: r.code, status: r.status, version: r.version, lines: r.lines.length, ...extra },
+    });
+  }
+
+  private wire(r: Row, seeBook: boolean, group: LineGroup, withLines: boolean) {
+    // đếm mù: phiếu còn tạm + người xem chỉ có quyền đếm ⇒ ẩn tồn sổ, lệch, nhóm khớp / lệch
+    const show = seeBook || !r.blind || r.status !== 'DRAFT';
+    const grp = (l: LineRow) => {
+      const v = lineVariance(l);
+      if (!v) return 'UNCOUNTED' as const;
+      return v.g === 0n && v.u === 0 ? ('MATCHED' as const) : ('VARIANCE' as const);
+    };
+    const groups = r.lines.map(grp);
+    const n = (g: string) => groups.filter((x) => x === g).length;
+    const summary = show
+      ? { all: r.lines.length, matched: n('MATCHED'), variance: n('VARIANCE'), uncounted: n('UNCOUNTED') }
+      : { all: r.lines.length, matched: null, variance: null, uncounted: n('UNCOUNTED') };
+    const lines = r.lines
+      .map((l, i) => ({ l, g: groups[i] as string }))
+      .filter((x) => {
+        if (group === 'ALL') return true;
+        if (group === 'UNCOUNTED') return x.g === 'UNCOUNTED';
+        if (!show) throw invalid('Đếm mù: không lọc theo khớp / lệch khi phiếu còn tạm', { field: 'group' });
+        return x.g === group;
+      })
+      .map(({ l, g }) => {
+        const v = lineVariance(l);
+        return {
+          id: l.id,
+          batch: {
+            id: l.batch.id,
+            code: l.batch.code,
+            expiry_date: l.batch.expiryDate?.toISOString().slice(0, 10) ?? null,
+          },
+          sku: { id: l.sku.id, sku_code: l.sku.skuCode, name: l.sku.name, sale_unit_type: l.sku.saleUnitType },
+          book_g: show ? Number(l.bookG) : null,
+          book_units: show ? l.bookUnits : null,
+          counted_g: num(l.countedG),
+          counted_units: l.countedUnits,
+          spoiled_g: Number(l.spoiledG),
+          spoiled_units: l.spoiledUnits,
+          variance_g: show && v ? Number(v.g) : null,
+          variance_units: show && v ? v.u : null,
+          variance_value: show ? num(l.varianceValue) : null,
+          within_norm: show ? l.withinNorm : null,
+          explanation: l.explanation,
+          counted_at: l.countedAt,
+          group: show ? g : g === 'UNCOUNTED' ? 'UNCOUNTED' : 'COUNTED',
+        };
+      });
+    return {
+      id: r.id,
+      code: r.code,
+      status: r.status,
+      version: r.version,
+      location: {
+        id: r.location.id,
+        code: r.location.code,
+        name: r.location.name,
+        store_id: r.location.storeId,
+        warehouse_id: r.location.warehouseId,
+      },
+      blind: r.blind,
+      can_see_book: show,
+      note: r.note,
+      variance_value: show ? num(r.varianceValue) : null,
+      variance_bp: show ? r.varianceBp : null,
+      created_by: { id: r.creator.id, name: r.creator.staff?.fullName ?? r.creator.email },
+      created_at: r.createdAt,
+      submitted_at: r.submittedAt,
+      approved_by: r.approvedBy,
+      completed_at: r.completedAt,
+      cancelled_at: r.cancelledAt,
+      cancel_reason: r.cancelReason,
+      summary,
+      spoilages: r.spoilages.map((x) => ({ id: x.id, code: x.code, status: x.status })),
+      ...(withLines ? { lines } : {}),
+    };
+  }
+}
+
+const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy phiếu kiểm kê');
+const invalid = (message: string, details: Record<string, unknown> = {}) =>
+  new AppError('INVALID_REQUEST', message, details);
+const versionConflict = (current: number) =>
+  new AppError('VERSION_CONFLICT', 'Phiếu vừa được người khác sửa — tải lại rồi thử lại', {
+    reason: 'VERSION',
+    current_version: current,
+  });

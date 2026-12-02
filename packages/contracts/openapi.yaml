@@ -5889,6 +5889,614 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes:
+    get:
+      operationId: getAdminStocktakes
+      tags: [inventory]
+      summary: 'Danh sách phiếu kiểm kê (theo phạm vi vị trí)'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/DocumentStatus'
+        - name: location_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 32
+            description: 'mã phiếu kiểm kê chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StocktakeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: postAdminStocktakes
+      tags: [inventory]
+      summary: 'Tạo phiếu kiểm kê (chụp danh sách lô còn tồn ở vị trí)'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StocktakeCreateRequest'
+      responses:
+        '201':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminStocktakesId
+      tags: [inventory]
+      summary: 'Chi tiết phiếu kiểm kê (lọc theo nhóm dòng)'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: group
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [ALL, MATCHED, VARIANCE, UNCOUNTED]
+            default: ALL
+            description: 'Tất cả / Khớp / Lệch / Chưa kiểm — đếm mù: khi phiếu còn tạm, người chỉ có quyền đếm không lọc được Khớp / Lệch'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminStocktakesId
+      tags: [inventory]
+      summary: 'Xóa phiếu kiểm tạm (kèm phiếu hủy tạm liên kết)'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/lines:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminStocktakesIdLines
+      tags: [inventory]
+      summary: 'Thêm lô vào phiếu kiểm tạm'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StocktakeAddLineRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/lines/{line_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: patchAdminStocktakesIdLinesLineId
+      tags: [inventory]
+      summary: 'Ghi số đếm của lô (chụp lại tồn sổ lúc đếm) / giải trình'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StocktakeCountRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminStocktakesIdLinesLineId
+      tags: [inventory]
+      summary: 'Bỏ lô khỏi phiếu kiểm tạm'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/count-sku:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminStocktakesIdCountSku
+      tags: [inventory]
+      summary: 'Đếm theo mặt hàng (lệch phân về lô nhận sớm nhất trước)'
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StocktakeCountSkuRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/lines/{line_id}/spoil:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminStocktakesIdLinesLineIdSpoil
+      tags: [inventory]
+      summary: 'Hủy ngay khi đang kiểm (sinh phiếu hủy tạm liên kết)'
+      description: >-
+        Cần thêm spoilage:create ở vị trí. Lượng hủy ngay không tính vào hao hụt kiểm kê (T30).
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StocktakeSpoilRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/submit:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminStocktakesIdSubmit
+      tags: [inventory]
+      summary: 'Gửi phiếu kiểm: trong định mức ⇒ hoàn thành luôn; ngoài định mức ⇒ chờ duyệt'
+      description: >-
+        Mọi lô phải đã đếm. Lệch ngoài định mức hao hụt (định mức %/tuần của mặt hàng × số tuần từ lần kiểm trước, tối thiểu 1) bắt buộc giải trình (T20, T21).
+      x-permission: 'stocktake:create'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/approve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminStocktakesIdApprove
+      tags: [inventory]
+      summary: 'Duyệt phiếu kiểm (người duyệt khác người tạo, trong hạn mức)'
+      x-permission: 'stocktake:approve'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/reject:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminStocktakesIdReject
+      tags: [inventory]
+      summary: 'Trả phiếu kiểm về phiếu tạm để đếm lại / giải trình'
+      x-permission: 'stocktake:approve'
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/stocktakes/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminStocktakesIdCancel
+      tags: [inventory]
+      summary: 'Hủy phiếu kiểm đã hoàn thành (bút toán đảo — T28)'
+      x-permission: 'stocktake:approve'
+      x-master-only: true
+      x-spec-ref: '§5.7'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stocktake'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/suppliers:
     get:
       operationId: getAdminSuppliers
@@ -14494,6 +15102,281 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Transfer'
+        next_after:
+          type: [string, 'null']
+          format: uuid
+    StocktakeCreateRequest:
+      type: object
+      required: [location_id]
+      additionalProperties: false
+      properties:
+        location_id:
+          type: string
+          format: uuid
+        sku_ids:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: 'bỏ trống ⇒ kiểm toàn bộ mặt hàng còn tồn ở vị trí'
+          items:
+            type: string
+            format: uuid
+        blind:
+          type: boolean
+          default: true
+          description: 'đếm mù: người chỉ có quyền đếm không thấy tồn sổ khi phiếu còn tạm'
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+    StocktakeAddLineRequest:
+      type: object
+      required: [version, batch_id]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        batch_id:
+          type: string
+          format: uuid
+    StocktakeCountRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      minProperties: 2
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        counted_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          description: 'hàng cân: gam còn lại (sau khi tách hủy ngay)'
+        counted_units:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+          description: 'hàng đếm: số đơn vị; hàng cân theo quả: số quả'
+        explanation:
+          type: [string, 'null']
+          maxLength: 1000
+          description: 'giải trình lệch ngoài định mức'
+    StocktakeCountSkuRequest:
+      type: object
+      required: [version, sku_id]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        sku_id:
+          type: string
+          format: uuid
+        counted_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+        counted_units:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+        explanation:
+          type: [string, 'null']
+          maxLength: 1000
+    StocktakeSpoilRequest:
+      type: object
+      required: [version, reason_code]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        qty_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+        qty_units:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+        reason_code:
+          type: string
+          pattern: '^[A-Z][A-Z_]{1,31}$'
+          description: 'mã lý do nhóm hủy hàng (DAMAGED_TRANSPORT, OVERRIPE, ROTTEN, EXPIRED, SUPPLIER_DEFECT, OTHER)'
+        note:
+          type: [string, 'null']
+          maxLength: 500
+    Stocktake:
+      type: object
+      description: 'Phiếu kiểm kê. Đếm mù: can_see_book = false ⇒ tồn sổ / lệch / nhóm Khớp-Lệch để trống. lines chỉ có ở chi tiết.'
+      required: [id, code, status, version, location, blind, can_see_book, note, variance_value, variance_bp, created_by, created_at, submitted_at, approved_by, completed_at, cancelled_at, cancel_reason, summary, spoilages]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          description: 'KK{yyMMdd}-{số}'
+        status:
+          $ref: '#/components/schemas/DocumentStatus'
+        version:
+          type: integer
+        location:
+          type: object
+          required: [id, code, name, store_id, warehouse_id]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+            store_id:
+              type: [string, 'null']
+              format: uuid
+            warehouse_id:
+              type: [string, 'null']
+              format: uuid
+        blind:
+          type: boolean
+        can_see_book:
+          type: boolean
+        note:
+          type: [string, 'null']
+        variance_value:
+          type: [integer, 'null']
+          description: 'tổng giá trị lệch (đồng, có dấu)'
+        variance_bp:
+          type: [integer, 'null']
+          description: 'tổng giá trị lệch / giá trị tồn sổ (phần vạn)'
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          type: string
+          format: date-time
+        submitted_at:
+          type: [string, 'null']
+          format: date-time
+        approved_by:
+          type: [string, 'null']
+          format: uuid
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        cancelled_at:
+          type: [string, 'null']
+          format: date-time
+        cancel_reason:
+          type: [string, 'null']
+        summary:
+          type: object
+          required: [all, matched, variance, uncounted]
+          additionalProperties: false
+          properties:
+            all:
+              type: integer
+            matched:
+              type: [integer, 'null']
+            variance:
+              type: [integer, 'null']
+            uncounted:
+              type: integer
+        spoilages:
+          type: array
+          items:
+            type: object
+            required: [id, code, status]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+                format: uuid
+              code:
+                type: string
+              status:
+                $ref: '#/components/schemas/DocumentStatus'
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, batch, sku, book_g, book_units, counted_g, counted_units, spoiled_g, spoiled_units, variance_g, variance_units, variance_value, within_norm, explanation, counted_at, group]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+                format: uuid
+              batch:
+                type: object
+                required: [id, code, expiry_date]
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  code:
+                    type: string
+                  expiry_date:
+                    type: [string, 'null']
+                    format: date
+              sku:
+                type: object
+                required: [id, sku_code, name, sale_unit_type]
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  sku_code:
+                    type: string
+                  name:
+                    type: string
+                  sale_unit_type:
+                    type: string
+              book_g:
+                type: [integer, 'null']
+              book_units:
+                type: [integer, 'null']
+              counted_g:
+                type: [integer, 'null']
+              counted_units:
+                type: [integer, 'null']
+              spoiled_g:
+                type: integer
+              spoiled_units:
+                type: integer
+              variance_g:
+                type: [integer, 'null']
+              variance_units:
+                type: [integer, 'null']
+              variance_value:
+                type: [integer, 'null']
+              within_norm:
+                type: [boolean, 'null']
+              explanation:
+                type: [string, 'null']
+              counted_at:
+                type: [string, 'null']
+                format: date-time
+              group:
+                type: string
+                enum: [MATCHED, VARIANCE, UNCOUNTED, COUNTED]
+    StocktakeList:
+      type: object
+      required: [items, next_after]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Stocktake'
         next_after:
           type: [string, 'null']
           format: uuid

@@ -2,7 +2,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { stockBase, type SaleUnitType } from '../catalog/catalog-rules';
 import { AppError } from '../common/errors';
 import type { Prisma } from '../generated/prisma/client';
-import { purchasingWrite, vnDay } from '../purchasing/purchasing-db';
+import { stockWrite, vnDay } from '../common/stock-db';
 
 /**
  * Lõi trừ kho theo lô (CP06 lát 2 — SPEC §5.1, §5.5, §21.3.7; ADR-005; ERD §6.2).
@@ -453,7 +453,7 @@ export async function postMovements(db: LedgerDb, ms: MovementInput[], day = vnD
     (a, b) => cmp(norm(a.m.locationId), norm(b.m.locationId)) || cmp(norm(a.m.batchId), norm(b.m.batchId)),
   );
   for (const { m, id } of ordered)
-    await purchasingWrite(() =>
+    await stockWrite(() =>
       db.stockMovement.create({
         data: {
           id,

@@ -1,0 +1,323 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { type AdminEnv, type Client, startAdminEnv } from './helpers/admin-env';
+import { schemaErrors } from './helpers/contract';
+
+// CP06 lát 3 — điều chuyển (§5.10, máy trạng thái transfer.json): kho → cửa hàng, ghi qua vị trí "đang vận chuyển" của nơi
+// nhận; nhận cân lại, lệch vượt ngưỡng bắt buộc lý do; hủy đảo phát sinh; phạm vi theo nơi xuất / nơi nhận.
+type Line = {
+  id: string;
+  batch: { id: string; code: string; expiry_date: string | null };
+  requested_g: number;
+  shipped_g: number | null;
+  received_g: number | null;
+  variance_reason: string | null;
+};
+type Tr = { id: string; code: string; version: number; status: string; overdue: boolean; lines: Line[] };
+
+describe('Điều chuyển (CP06 lát 3)', () => {
+  let e: AdminEnv;
+  let sm: Client & { storeId: string; userId: string };
+  let other: Client & { storeId: string; userId: string };
+  let whLoc: string;
+  let shelf: string;
+  let grape: string;
+  let early: string; // 2 kg, hạn gần
+  let late: string; // 10 kg, hạn xa
+  const err = (r: { status: number; body: { code?: string } }) => [r.status, r.body.code];
+
+  beforeAll(async () => {
+    e = await startAdminEnv();
+    const q = e.db.q;
+    const supplier = randomUUID();
+    await q(`INSERT INTO core.suppliers (id, code, name, type) VALUES ($1, $2, 'Vườn', 'FARM')`, [
+      supplier,
+      `N${e.hex()}`,
+    ]);
+    const wh = randomUUID();
+    await q(`INSERT INTO core.warehouses (id, code, name) VALUES ($1, $2, 'Kho tổng')`, [wh, `K${e.hex()}`]);
+    whLoc = randomUUID();
+    await q(
+      `INSERT INTO core.locations (id, warehouse_id, type, code, name) VALUES ($1, $2, 'STORAGE', 'KHO', 'Kho')`,
+      [whLoc, wh],
+    );
+    const cat = randomUUID();
+    await q(`INSERT INTO core.categories (id, name) VALUES ($1, $2)`, [cat, `DM ${e.hex()}`]);
+    const prod = randomUUID();
+    await q(`INSERT INTO core.products (id, category_id, name) VALUES ($1, $2, 'Nho')`, [prod, cat]);
+    grape = randomUUID();
+    await q(
+      `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type, shelf_life_days) VALUES ($1, $2, $3, 'Nho xanh', 'WEIGHT', 10)`,
+      [grape, prod, `G-${e.hex()}`],
+    );
+    const day = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
+    const receive = async (g: number, expiry: string) => {
+      const r = await e.master.post('/admin/receipts', {
+        supplier_id: supplier,
+        location_id: whLoc,
+        lines: [{ sku_id: grape, containers: 0, gross_g: g, invoice_price_per_kg: 30000, expiry_date: expiry }],
+      });
+      expect(r.status).toBe(201);
+      const d = await e.master.post(`/admin/receipts/${r.body.id as string}/complete`, { version: r.body.version });
+      expect(d.status).toBe(200);
+      return (d.body as { lines: { batch: { id: string } }[] }).lines[0]?.batch.id as string;
+    };
+    early = await receive(2000, day(3));
+    late = await receive(10000, day(8));
+    sm = await e.storeManager();
+    other = await e.storeManager();
+    shelf = randomUUID();
+    await q(`INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'SHELF', 'KE', 'Kệ')`, [
+      shelf,
+      sm.storeId,
+    ]);
+  }, 300_000);
+  afterAll(async () => {
+    await e?.close();
+  });
+
+  const bal = async (loc: string, batch: string) =>
+    Number(
+      (
+        await e.db.q(`SELECT on_hand_g::int AS g FROM core.stock_balances WHERE location_id = $1 AND batch_id = $2`, [
+          loc,
+          batch,
+        ])
+      )[0]?.['g'] ?? 0,
+    );
+  const transitLoc = async () =>
+    (await e.db.q(`SELECT id FROM core.locations WHERE store_id = $1 AND type = 'IN_TRANSIT'`, [sm.storeId]))[0]?.[
+      'id'
+    ] as string;
+  const request = async (g: number, extra: Record<string, unknown> = {}) => {
+    const r = await sm.post('/admin/transfers', {
+      from_location_id: whLoc,
+      to_location_id: shelf,
+      lines: [{ sku_id: grape, requested_g: g }],
+      ...extra,
+    });
+    expect(r.status).toBe(201);
+    expect(schemaErrors('Transfer', r.body)).toEqual([]);
+    return r.body as Tr;
+  };
+  const pickAndShip = async (t: Tr) => {
+    const p = await e.master.post(`/admin/transfers/${t.id}/start-picking`, { version: t.version });
+    expect(p.status).toBe(200);
+    const s = await e.master.post(`/admin/transfers/${t.id}/ship`, { version: p.body.version });
+    expect(s.status).toBe(200);
+    expect(schemaErrors('Transfer', s.body)).toEqual([]);
+    return s.body as Tr;
+  };
+
+  it('vòng đời: yêu cầu (chọn lô theo hạn dùng, tách dòng) → soạn → xuất → nhận có lệch → đóng; sổ kho khớp', async () => {
+    const t = await request(3000);
+    expect(t.code).toMatch(/^CK\d{6}-\d+$/);
+    expect(t.status).toBe('DRAFT');
+    expect(t.lines.map((l) => [l.batch.id, l.requested_g])).toEqual([
+      [early, 2000],
+      [late, 1000],
+    ]);
+    // cửa hàng không có quyền xuất
+    expect(err(await sm.post(`/admin/transfers/${t.id}/start-picking`, { version: t.version }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    const shipped = await pickAndShip(t);
+    expect(shipped.status).toBe('IN_TRANSIT');
+    expect(shipped.overdue).toBe(false);
+    expect(shipped.lines.map((l) => l.shipped_g)).toEqual([2000, 1000]);
+    const transit = await transitLoc();
+    expect([await bal(whLoc, early), await bal(whLoc, late)]).toEqual([0, 9000]);
+    expect([await bal(transit, early), await bal(transit, late)]).toEqual([2000, 1000]);
+
+    const [a, b] = shipped.lines as [Line, Line];
+    // dòng b lệch 100 g / 1000 g = 10% > 1% ⇒ thiếu lý do bị chặn
+    const bad = await sm.post(`/admin/transfers/${t.id}/receive`, {
+      version: shipped.version,
+      lines: [
+        { line_id: a.id, received_g: 1990 },
+        { line_id: b.id, received_g: 900 },
+      ],
+    });
+    expect(err(bad)).toEqual([400, 'INVALID_REQUEST']);
+    // thiếu một dòng ⇒ chặn
+    expect(
+      err(
+        await sm.post(`/admin/transfers/${t.id}/receive`, {
+          version: shipped.version,
+          lines: [{ line_id: a.id, received_g: 2000 }],
+        }),
+      ),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    const got = await sm.post(`/admin/transfers/${t.id}/receive`, {
+      version: shipped.version,
+      lines: [
+        { line_id: a.id, received_g: 1990 }, // lệch 10 g (0,5%) — dưới ngưỡng, không cần lý do
+        { line_id: b.id, received_g: 900, variance_reason: 'Dập khi bốc xếp' },
+      ],
+    });
+    expect(got.status).toBe(200);
+    expect(schemaErrors('Transfer', got.body)).toEqual([]);
+    const rec = got.body as Tr;
+    expect(rec.status).toBe('RECEIVED');
+    expect(rec.lines.map((l) => [l.received_g, l.variance_reason])).toEqual([
+      [1990, null],
+      [900, 'Dập khi bốc xếp'],
+    ]);
+    expect([await bal(transit, early), await bal(transit, late)]).toEqual([0, 0]);
+    expect([await bal(shelf, early), await bal(shelf, late)]).toEqual([1990, 900]);
+    const variance = await e.db.q(
+      `SELECT qty_g::int AS g, reason_code FROM core.stock_movements
+        WHERE source_id = $1 AND movement_type = 'TRANSFER_VARIANCE' ORDER BY qty_g`,
+      [t.id],
+    );
+    expect(variance).toEqual([
+      { g: -100, reason_code: 'TRANSFER_RECEIVE' },
+      { g: -10, reason_code: 'TRANSFER_RECEIVE' },
+    ]);
+    // giá trị theo tỷ lệ: 30.000đ/kg ⇒ 2 kg xuất = 60.000đ
+    const out = await e.db.q(
+      `SELECT cost_amount::int AS v FROM core.stock_movements
+        WHERE source_id = $1 AND movement_type = 'TRANSFER_OUT' AND location_id = $2 AND batch_id = $3`,
+      [t.id, whLoc, early],
+    );
+    expect(out).toEqual([{ v: -60000 }]);
+
+    const closed = await sm.post(`/admin/transfers/${t.id}/close`, { version: rec.version });
+    expect(closed.status).toBe(200);
+    expect(closed.body.status).toBe('CLOSED');
+    expect(
+      err(await e.master.post(`/admin/transfers/${t.id}/cancel`, { version: closed.body.version, reason: 'Thử hủy' })),
+    ).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    const audit = await e.db.q(
+      `SELECT after->'variance_over_threshold' AS v FROM audit.logs WHERE action = 'transfer.receive' AND resource_id = $1`,
+      [t.id],
+    );
+    expect(audit[0]?.['v']).toEqual([b.batch.code]);
+  });
+
+  it('phạm vi: cửa hàng khác không thấy / không sửa phiếu; danh sách lọc theo phạm vi', async () => {
+    const t = await request(500);
+    expect(err(await other.get(`/admin/transfers/${t.id}`))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect(err(await other.patch(`/admin/transfers/${t.id}`, { version: t.version, note: 'x' }))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
+    const mine = (await sm.get('/admin/transfers?limit=200')).body as { items: Tr[] };
+    expect(schemaErrors('TransferList', mine)).toEqual([]);
+    expect(mine.items.some((x) => x.id === t.id)).toBe(true);
+    const theirs = (await other.get('/admin/transfers?limit=200')).body as { items: Tr[] };
+    expect(theirs.items.some((x) => x.id === t.id)).toBe(false);
+    // tạo phiếu giữa hai nơi ngoài phạm vi ⇒ chặn
+    const otherShelf = randomUUID();
+    await e.db.q(`INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'SHELF', 'KE', 'Kệ')`, [
+      otherShelf,
+      other.storeId,
+    ]);
+    expect(err(await sm.post('/admin/transfers', { from_location_id: whLoc, to_location_id: otherShelf }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    // không nhận / xuất qua vị trí "đang vận chuyển"
+    expect(
+      err(await e.master.post('/admin/transfers', { from_location_id: whLoc, to_location_id: await transitLoc() })),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    // xóa phiếu tạm: chỉ người tạo
+    expect(err(await e.master.delete(`/admin/transfers/${t.id}`))).toEqual([403, 'ACTION_FORBIDDEN']);
+    const del = await sm.delete(`/admin/transfers/${t.id}`);
+    expect(del.body).toEqual({ id: t.id, deleted: true });
+  });
+
+  it('sửa dòng: lượng xuất chỉ khi đang soạn; xuất vượt tồn bị chặn; phiên bản cũ bị chặn', async () => {
+    const t = await request(1000);
+    const line = t.lines[0] as Line;
+    expect(
+      err(
+        await e.master.patch(`/admin/transfers/${t.id}/lines/${line.id}`, {
+          version: t.version,
+          line: { shipped_g: 900 },
+        }),
+      ),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    const p = (await e.master.post(`/admin/transfers/${t.id}/start-picking`, { version: t.version })).body as Tr;
+    const big = await e.master.patch(`/admin/transfers/${t.id}/lines/${line.id}`, {
+      version: p.version,
+      line: { shipped_g: 99_000 },
+    });
+    expect(big.status).toBe(200);
+    expect(err(await e.master.post(`/admin/transfers/${t.id}/ship`, { version: p.version }))).toEqual([
+      409,
+      'VERSION_CONFLICT',
+    ]);
+    expect(err(await e.master.post(`/admin/transfers/${t.id}/ship`, { version: big.body.version }))).toEqual([
+      422,
+      'STOCK_INSUFFICIENT',
+    ]);
+    const c = await e.master.post(`/admin/transfers/${t.id}/cancel`, {
+      version: big.body.version,
+      reason: 'Soạn nhầm',
+    });
+    expect(c.status).toBe(200);
+    expect(c.body.status).toBe('CANCELLED');
+  });
+
+  it('hủy khi đang vận chuyển: đảo phát sinh — hàng về nơi xuất; phiếu quá giờ dự kiến hiện "quá hạn"', async () => {
+    const before = await bal(whLoc, late);
+    const t = await request(700, { expected_at: new Date(Date.now() - 60_000).toISOString() });
+    expect(t.lines[0]?.batch.id).toBe(late); // lô hạn gần đã hết ở kho
+    const s = await pickAndShip(t);
+    expect(s.overdue).toBe(true);
+    const od = (await sm.get('/admin/transfers?overdue=true')).body as { items: Tr[] };
+    expect(od.items.map((x) => x.id)).toContain(t.id);
+    expect(await bal(whLoc, late)).toBe(before - 700);
+    expect(err(await sm.post(`/admin/transfers/${t.id}/cancel`, { version: s.version, reason: 'Hủy' }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    const c = await e.master.post(`/admin/transfers/${t.id}/cancel`, { version: s.version, reason: 'Xe hỏng' });
+    expect(c.status).toBe(200);
+    expect(await bal(whLoc, late)).toBe(before);
+    expect(await bal(await transitLoc(), late)).toBe(0);
+    const rev = await e.db.q(
+      `SELECT count(*)::int AS n FROM core.stock_movements WHERE source_id = $1 AND reversal_of_id IS NOT NULL`,
+      [t.id],
+    );
+    expect(rev[0]?.['n']).toBe(2);
+  });
+
+  it('hủy phiếu đã nhận: chỉ Master; hàng đã dùng ở nơi nhận ⇒ chặn; còn nguyên ⇒ đảo toàn bộ; sổ kho khớp', async () => {
+    const recv = async () => {
+      const s = await pickAndShip(await request(400));
+      const r = await sm.post(`/admin/transfers/${s.id}/receive`, {
+        version: s.version,
+        lines: s.lines.map((l) => ({ line_id: l.id, received_g: l.shipped_g })),
+      });
+      expect(r.status).toBe(200);
+      return r.body as Tr;
+    };
+    const a = await recv();
+    const whBefore = await bal(whLoc, late);
+    const shelfBefore = await bal(shelf, late);
+    const ok = await e.master.post(`/admin/transfers/${a.id}/cancel`, {
+      version: a.version,
+      reason: 'Chuyển nhầm cửa hàng',
+    });
+    expect(ok.status).toBe(200);
+    expect(await bal(whLoc, late)).toBe(whBefore + 400);
+    expect(await bal(shelf, late)).toBe(shelfBefore - 400);
+
+    const b = await recv();
+    // cửa hàng dùng bớt (ghi trực tiếp một phát sinh hủy hàng) ⇒ không hủy được phiếu
+    await e.db.q(
+      `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, qty_units,
+         source_type, source_id, created_by)
+       VALUES ($1, current_date, $2, $3, $4, 'SPOILAGE', $5, 0, 'test', $1, $6)`,
+      [randomUUID(), shelf, late, grape, -(shelfBefore + 1), e.masterId],
+    );
+    expect(
+      err(await e.master.post(`/admin/transfers/${b.id}/cancel`, { version: b.version, reason: 'Hủy thử' })),
+    ).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    // sổ kho: tổng phát sinh = số dư ở mọi (vị trí, lô)
+    expect(await e.db.q(`SELECT * FROM core.stock_reconcile()`)).toEqual([]);
+  });
+});

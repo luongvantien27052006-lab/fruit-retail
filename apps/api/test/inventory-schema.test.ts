@@ -146,7 +146,7 @@ describe('0014_stock_documents', () => {
     // phiếu tạm xóa được (dây chuyền xóa dòng)
     await app(`DELETE FROM core.transfers WHERE id = $1`, [t]);
     expect(await app(`SELECT 1 FROM core.transfer_lines WHERE id = $1`, [l])).toHaveLength(0);
-    // hủy khi đang vận chuyển được (lý do bắt buộc); sau khi nhận thì không
+    // hủy khi đang vận chuyển được (lý do bắt buộc); đã nhận → hủy được (Master — dịch vụ kiểm); đã đóng thì không
     const t2 = await transfer();
     await setT(t2, `status = 'PICKING'`);
     await setT(t2, `status = 'IN_TRANSIT', shipped_by = $2`, [userId]);
@@ -156,8 +156,14 @@ describe('0014_stock_documents', () => {
     await setT(t3, `status = 'PICKING'`);
     await setT(t3, `status = 'IN_TRANSIT', shipped_by = $2`, [userId]);
     await setT(t3, `status = 'RECEIVED', received_by = $2`, [userId]);
-    await expect(setT(t3, `status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Nhầm'`, [userId])).rejects.toThrow(
-      /không hợp lệ/,
+    await setT(t3, `status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Chuyển nhầm cửa hàng'`, [userId]);
+    const t4 = await transfer();
+    await setT(t4, `status = 'PICKING'`);
+    await setT(t4, `status = 'IN_TRANSIT', shipped_by = $2`, [userId]);
+    await setT(t4, `status = 'RECEIVED', received_by = $2`, [userId]);
+    await setT(t4, `status = 'CLOSED'`);
+    await expect(setT(t4, `status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Nhầm'`, [userId])).rejects.toThrow(
+      /đã đóng/,
     );
   });
 

@@ -10,7 +10,7 @@ import { escapeLike } from '../catalog/catalog-rules';
 import { ScopeService } from '../common/scope.service';
 import type { Prisma } from '../generated/prisma/client';
 import QRCode from 'qrcode';
-import { vnDay } from './purchasing-db';
+import { vnDay } from '../common/stock-db';
 import { ReceiptsService } from './receipts.service';
 
 export const BATCH_STATUSES = ['ACTIVE', 'PENDING_COST', 'DEPLETED', 'WRITTEN_OFF'] as const;

@@ -9,7 +9,7 @@ import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
 import { escapeLike, stockBase, type SaleUnitType } from '../catalog/catalog-rules';
 import type { Prisma } from '../generated/prisma/client';
-import { nextCodes, purchasingWrite, vnDay } from './purchasing-db';
+import { nextCodes, stockWrite, vnDay } from '../common/stock-db';
 import { ReceiptsService } from './receipts.service';
 import { syncBatchStatus } from '../inventory/stock-ledger';
 
@@ -286,7 +286,7 @@ export class SupplierReturnsService {
         createdBy: p.userId,
       });
     }
-    for (const m of moves) await purchasingWrite(() => this.tx.stockMovement.create({ data: m }));
+    for (const m of moves) await stockWrite(() => this.tx.stockMovement.create({ data: m }));
     await syncBatchStatus(this.tx, batchIds); // trả hết ⇒ lô hết hàng (CP06 lát 2)
     await this.tx.supplierReturn.update({
       where: { id },
@@ -313,7 +313,7 @@ export class SupplierReturnsService {
     });
     const today = new Date(vnDay());
     for (const m of originals)
-      await purchasingWrite(() =>
+      await stockWrite(() =>
         this.tx.stockMovement.create({
           data: {
             id: uuidv7(),

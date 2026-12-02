@@ -327,7 +327,9 @@ ALTER TABLE core.transfers
        AND num_nonnulls(closed_at, cancelled_at, cancelled_by, cancel_reason) = 0)
     OR (status = 'CLOSED' AND received_at IS NOT NULL AND closed_at IS NOT NULL
        AND num_nonnulls(cancelled_at, cancelled_by, cancel_reason) = 0)
-    OR (status = 'CANCELLED' AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL AND received_at IS NULL
+    -- hủy được từ phiếu tạm / đang soạn / đang vận chuyển / đã nhận (Master — transfer.json) ⇒ có thể đã có mốc xuất, nhận
+    OR (status = 'CANCELLED' AND cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL AND closed_at IS NULL
+       AND (received_at IS NULL OR shipped_at IS NOT NULL) AND (received_at IS NULL) = (received_by IS NULL)
        AND cancel_reason IS NOT NULL AND length(btrim(cancel_reason)) BETWEEN 3 AND 500));
 ALTER TABLE core.transfer_lines
   ADD CONSTRAINT transfer_lines_line_no CHECK (line_no BETWEEN 1 AND 500),
@@ -417,7 +419,7 @@ BEGIN
        (OLD.status = 'DRAFT' AND NEW.status IN ('PICKING', 'CANCELLED'))
     OR (OLD.status = 'PICKING' AND NEW.status IN ('IN_TRANSIT', 'CANCELLED'))
     OR (OLD.status = 'IN_TRANSIT' AND NEW.status IN ('RECEIVED', 'CANCELLED'))
-    OR (OLD.status = 'RECEIVED' AND NEW.status = 'CLOSED')) THEN
+    OR (OLD.status = 'RECEIVED' AND NEW.status IN ('CLOSED', 'CANCELLED'))) THEN
     RAISE EXCEPTION 'transfers: chuyển trạng thái % → % không hợp lệ', OLD.status, NEW.status USING ERRCODE = '23514';
   END IF;
   -- nơi xuất / nơi nhận chỉ đổi khi còn phiếu tạm

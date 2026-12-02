@@ -5292,6 +5292,603 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers:
+    get:
+      operationId: getAdminTransfers
+      tags: [inventory]
+      summary: 'Danh sách phiếu điều chuyển (theo phạm vi nơi xuất / nơi nhận)'
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/TransferStatus'
+        - name: location_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'vị trí là nơi xuất hoặc nơi nhận'
+        - name: overdue
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ['true', 'false']
+            description: 'true ⇒ chỉ phiếu đang vận chuyển quá 24 giờ hoặc quá giờ dự kiến tới'
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 32
+            description: 'mã phiếu điều chuyển chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: postAdminTransfers
+      tags: [inventory]
+      summary: 'Tạo phiếu điều chuyển (phiếu tạm)'
+      description: >-
+        Nơi xuất HOẶC nơi nhận phải thuộc phạm vi transfer:create. Dòng không chỉ định lô ⇒ hệ thống chọn lô theo hạn dùng tại nơi xuất (có thể tách nhiều dòng).
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferCreateRequest'
+      responses:
+        '201':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminTransfersId
+      tags: [inventory]
+      summary: 'Chi tiết phiếu điều chuyển'
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: patchAdminTransfersId
+      tags: [inventory]
+      summary: 'Sửa phiếu tạm (nơi xuất / nơi nhận / ghi chú / giờ dự kiến tới)'
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminTransfersId
+      tags: [inventory]
+      summary: 'Xóa phiếu tạm (chỉ người tạo)'
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/lines:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminTransfersIdLines
+      tags: [inventory]
+      summary: 'Thêm dòng (phiếu tạm / đang soạn)'
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferLineAddRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/lines/{line_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: patchAdminTransfersIdLinesLineId
+      tags: [inventory]
+      summary: 'Sửa lượng yêu cầu / lượng xuất của dòng'
+      description: >-
+        Lượng xuất chỉ ghi khi phiếu đang soạn và người sửa có transfer:ship ở nơi xuất.
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferLineUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminTransfersIdLinesLineId
+      tags: [inventory]
+      summary: 'Xóa dòng (phiếu tạm / đang soạn)'
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/start-picking:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminTransfersIdStartPicking
+      tags: [inventory]
+      summary: 'Bắt đầu soạn hàng (phiếu tạm → đang soạn)'
+      x-permission: 'transfer:ship'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/ship:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminTransfersIdShip
+      tags: [inventory]
+      summary: 'Xuất hàng (đang soạn → đang vận chuyển): trừ nơi xuất, cộng vị trí đang vận chuyển'
+      x-permission: 'transfer:ship'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/receive:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminTransfersIdReceive
+      tags: [inventory]
+      summary: 'Nhận hàng (cân / đếm lại), ghi lệch'
+      description: >-
+        Lệch vượt 200 g hoặc vượt 1% lượng xuất, hoặc lệch số quả / số đơn vị bất kỳ ⇒ bắt buộc variance_reason. Lệch ghi phát sinh TRANSFER_VARIANCE tại vị trí đang vận chuyển.
+      x-permission: 'transfer:receive'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferReceiveRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/close:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminTransfersIdClose
+      tags: [inventory]
+      summary: 'Đóng phiếu đã nhận'
+      x-permission: 'transfer:receive'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminTransfersIdCancel
+      tags: [inventory]
+      summary: 'Hủy phiếu điều chuyển (đảo phát sinh nếu đã xuất)'
+      description: >-
+        Trước khi nhận: transfer:ship ở nơi xuất hoặc Master. Đã nhận: chỉ Master, khi hàng nhận còn nguyên ở nơi nhận.
+      x-permission: 'transfer:ship'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/suppliers:
     get:
       operationId: getAdminSuppliers
@@ -13600,6 +14197,303 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SupplierReturn'
+        next_after:
+          type: [string, 'null']
+          format: uuid
+    TransferStatus:
+      type: string
+      enum: [DRAFT, PICKING, IN_TRANSIT, RECEIVED, CLOSED, CANCELLED]
+    TransferLineInput:
+      type: object
+      required: [sku_id]
+      additionalProperties: false
+      properties:
+        sku_id:
+          type: string
+          format: uuid
+        batch_id:
+          type: string
+          format: uuid
+          description: 'bỏ trống ⇒ chọn lô theo hạn dùng tại nơi xuất (có thể tách nhiều dòng)'
+        requested_g:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          description: 'hàng cân: gam yêu cầu'
+        requested_units:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+          description: 'hàng đếm: số đơn vị; hàng cân theo quả: số quả (tùy chọn)'
+    TransferCreateRequest:
+      type: object
+      required: [from_location_id, to_location_id]
+      additionalProperties: false
+      properties:
+        from_location_id:
+          type: string
+          format: uuid
+        to_location_id:
+          type: string
+          format: uuid
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+        expected_at:
+          type: [string, 'null']
+          format: date-time
+        lines:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/TransferLineInput'
+    TransferUpdateRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      minProperties: 2
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        from_location_id:
+          type: string
+          format: uuid
+          description: 'đổi nơi xuất phải xóa hết dòng trước'
+        to_location_id:
+          type: string
+          format: uuid
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+        expected_at:
+          type: [string, 'null']
+          format: date-time
+    TransferLineAddRequest:
+      type: object
+      required: [version, line]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        line:
+          $ref: '#/components/schemas/TransferLineInput'
+    TransferLineUpdateRequest:
+      type: object
+      required: [version, line]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        line:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            requested_g:
+              type: integer
+              minimum: 0
+              maximum: 100000000
+            requested_units:
+              type: integer
+              minimum: 0
+              maximum: 10000000
+            shipped_g:
+              type: integer
+              minimum: 0
+              maximum: 100000000
+              description: 'chỉ khi đang soạn'
+            shipped_units:
+              type: integer
+              minimum: 0
+              maximum: 10000000
+              description: 'chỉ khi đang soạn'
+    TransferVersionRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+    TransferReceiveRequest:
+      type: object
+      required: [version, lines]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        lines:
+          type: array
+          maxItems: 500
+          description: 'mỗi dòng có lượng xuất phải có đúng một mục'
+          items:
+            type: object
+            required: [line_id]
+            additionalProperties: false
+            properties:
+              line_id:
+                type: string
+                format: uuid
+              received_g:
+                type: integer
+                minimum: 0
+                maximum: 100000000
+              received_units:
+                type: integer
+                minimum: 0
+                maximum: 10000000
+              variance_reason:
+                type: [string, 'null']
+                maxLength: 500
+    Transfer:
+      type: object
+      description: 'Phiếu điều chuyển. overdue = đang vận chuyển quá 24 giờ hoặc quá giờ dự kiến tới.'
+      required: [id, code, status, version, from_location, to_location, note, expected_at, overdue, created_by, created_at, shipped_at, received_at, closed_at, cancelled_at, cancel_reason, lines]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          description: 'CK{yyMMdd}-{số}'
+        status:
+          $ref: '#/components/schemas/TransferStatus'
+        version:
+          type: integer
+        from_location:
+          type: object
+          required: [id, code, name, store_id, warehouse_id]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+            store_id:
+              type: [string, 'null']
+              format: uuid
+            warehouse_id:
+              type: [string, 'null']
+              format: uuid
+        to_location:
+          type: object
+          required: [id, code, name, store_id, warehouse_id]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+            store_id:
+              type: [string, 'null']
+              format: uuid
+            warehouse_id:
+              type: [string, 'null']
+              format: uuid
+        note:
+          type: [string, 'null']
+        expected_at:
+          type: [string, 'null']
+          format: date-time
+        overdue:
+          type: boolean
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          type: string
+          format: date-time
+        shipped_at:
+          type: [string, 'null']
+          format: date-time
+        received_at:
+          type: [string, 'null']
+          format: date-time
+        closed_at:
+          type: [string, 'null']
+          format: date-time
+        cancelled_at:
+          type: [string, 'null']
+          format: date-time
+        cancel_reason:
+          type: [string, 'null']
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, line_no, batch, sku, requested_g, requested_units, shipped_g, shipped_units, received_g, received_units, variance_reason]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+                format: uuid
+              line_no:
+                type: integer
+              batch:
+                type: object
+                required: [id, code, expiry_date]
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  code:
+                    type: string
+                  expiry_date:
+                    type: [string, 'null']
+                    format: date
+              sku:
+                type: object
+                required: [id, sku_code, name, sale_unit_type]
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  sku_code:
+                    type: string
+                  name:
+                    type: string
+                  sale_unit_type:
+                    type: string
+              requested_g:
+                type: integer
+              requested_units:
+                type: integer
+              shipped_g:
+                type: [integer, 'null']
+              shipped_units:
+                type: [integer, 'null']
+              received_g:
+                type: [integer, 'null']
+              received_units:
+                type: [integer, 'null']
+              variance_reason:
+                type: [string, 'null']
+    TransferList:
+      type: object
+      required: [items, next_after]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transfer'
         next_after:
           type: [string, 'null']
           format: uuid

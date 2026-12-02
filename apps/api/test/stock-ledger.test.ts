@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../src/generated/prisma/client';
-import { addDays, vnDay } from '../src/purchasing/purchasing-db';
+import { addDays, vnDay } from '../src/common/stock-db';
 import { reconcile } from '../src/inventory/reconcile';
 import {
   allocate,

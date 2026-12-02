@@ -10,6 +10,7 @@ import { AuthModule } from './auth/auth.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { OrgModule } from './org/org.module';
 import { PurchasingModule } from './purchasing/purchasing.module';
+import { InventoryModule } from './inventory/inventory.module';
 import { ImportsModule } from './imports/imports.module';
 import { LabelsModule } from './labels/labels.module';
 import { FilesModule } from './files/files.controller';
@@ -127,6 +128,7 @@ export class AppModule {
         CatalogModule,
         OrgModule,
         PurchasingModule,
+        InventoryModule,
         FilesModule,
         ImportsModule,
         LabelsModule,

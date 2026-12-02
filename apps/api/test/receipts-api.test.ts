@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Client as PgClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { vnDay } from '../src/purchasing/purchasing-db';
+import { vnDay } from '../src/common/stock-db';
 import { invoiceAmount } from '../src/purchasing/receipts.service';
 import { type AdminEnv, type Client, startAdminEnv } from './helpers/admin-env';
 import { schemaErrors } from './helpers/contract';

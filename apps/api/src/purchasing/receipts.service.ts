@@ -11,7 +11,7 @@ import { ScopeService } from '../common/scope.service';
 import { escapeLike, stockBase, type SaleUnitType } from '../catalog/catalog-rules';
 import type { Prisma } from '../generated/prisma/client';
 import { type AllocTarget, type AllocationMethod as AllocMethod, COST_PAYERS, allocateCost } from './allocation';
-import { addDays, nextCodes, purchasingWrite, vnDay } from './purchasing-db';
+import { addDays, nextCodes, stockWrite, vnDay } from '../common/stock-db';
 
 export const QC_RESULTS = ['PASS', 'PARTIAL', 'FAIL'] as const;
 export const DOC_STATUSES = ['DRAFT', 'COMPLETED', 'CANCELLED'] as const;
@@ -518,7 +518,7 @@ export class ReceiptsService {
     // phát sinh theo (vị trí, lô) tăng dần — thứ tự khóa số dư (ERD §6.2); cùng một vị trí ⇒ theo mã lô
     // (today: ngày làm việc đã tính ở trên)
     for (const b of [...batches].sort((x, y) => (x.id < y.id ? -1 : 1))) {
-      await purchasingWrite(() =>
+      await stockWrite(() =>
         this.tx.stockMovement.create({
           data: {
             id: uuidv7(),
@@ -601,7 +601,7 @@ export class ReceiptsService {
     });
     const today = new Date(vnDay());
     for (const m of originals) {
-      await purchasingWrite(() =>
+      await stockWrite(() =>
         this.tx.stockMovement.create({
           data: {
             id: uuidv7(),

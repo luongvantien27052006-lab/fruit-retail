@@ -1,6 +1,6 @@
-import type { Tx } from '../common/audit-outbox.service';
-import { findSqlState, isDbError } from '../common/db-errors';
-import { AppError } from '../common/errors';
+import type { Tx } from './audit-outbox.service';
+import { findSqlState, isDbError } from './db-errors';
+import { AppError } from './errors';
 
 /** Ngày làm việc theo giờ Việt Nam (YYYY-MM-DD) — mã chứng từ / lô và `business_date` của sổ kho. */
 export function vnDay(d: Date = new Date()): string {
@@ -31,7 +31,7 @@ export async function nextCodes(tx: Tx['tx'], scope: string, count: number, day 
 }
 
 /** Lỗi ràng buộc kho do trigger báo (kho tổng âm) ⇒ 422 thiếu hàng; lỗi khác để bộ lọc chung xử lý. */
-export async function purchasingWrite<T>(fn: () => Promise<T>): Promise<T> {
+export async function stockWrite<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {

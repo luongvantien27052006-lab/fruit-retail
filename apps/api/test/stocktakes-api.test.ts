@@ -314,6 +314,7 @@ describe('Kiểm kê (CP06 lát 4)', () => {
     ).body as St;
     const sub = await sm.post(`/admin/stocktakes/${s.id}/submit`, { version: s.version });
     expect(sub.body).toMatchObject({ status: 'PENDING_APPROVAL' });
+    expect(schemaErrors('Stocktake', sub.body)).toEqual([]);
     expect((sub.body as St).lines[0]).toMatchObject({ variance_g: 50, within_norm: false });
     // Master đã đếm dòng ⇒ không duyệt (dịch vụ + trigger cơ sở dữ liệu)
     expect(err(await e.master.post(`/admin/stocktakes/${s.id}/approve`, { version: sub.body.version }))).toEqual([

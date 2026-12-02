@@ -5889,6 +5889,1282 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses:
+    get:
+      operationId: getAdminInternalUses
+      tags: [inventory]
+      summary: 'Danh sách phiếu dùng nội bộ (theo phạm vi vị trí)'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ApprovalDocumentStatus'
+        - name: location_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 32
+            description: 'mã phiếu chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLogList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: postAdminInternalUses
+      tags: [inventory]
+      summary: 'Tạo phiếu dùng nội bộ (phiếu tạm)'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalUseCreateRequest'
+      responses:
+        '201':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminInternalUsesId
+      tags: [inventory]
+      summary: 'Chi tiết phiếu dùng nội bộ'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: patchAdminInternalUsesId
+      tags: [inventory]
+      summary: 'Sửa phiếu dùng nội bộ tạm'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalUseUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminInternalUsesId
+      tags: [inventory]
+      summary: 'Xóa phiếu dùng nội bộ tạm'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/lines:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminInternalUsesIdLines
+      tags: [inventory]
+      summary: 'Thêm lô vào phiếu tạm'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockLogLineAddRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/lines/{line_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: patchAdminInternalUsesIdLinesLineId
+      tags: [inventory]
+      summary: 'Sửa lượng của dòng'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockLogLineUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminInternalUsesIdLinesLineId
+      tags: [inventory]
+      summary: 'Bỏ dòng khỏi phiếu tạm'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/photos:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminInternalUsesIdPhotos
+      tags: [inventory]
+      summary: 'Gắn ảnh chụp trực tiếp (file đã hoàn tất của chính người gắn)'
+      description: >-
+        Ảnh loại PHOTO_SPOILAGE chụp bằng camera ứng dụng trong 48 giờ, không trùng mã băm ảnh đã có, chưa gắn chứng từ nào. Ảnh tùy chọn.
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockLogPhotoRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/photos/{file_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: deleteAdminInternalUsesIdPhotosFileId
+      tags: [inventory]
+      summary: 'Gỡ ảnh (phiếu tạm)'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/submit:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminInternalUsesIdSubmit
+      tags: [inventory]
+      summary: 'Gửi duyệt (tính giá trị theo giá vốn lô)'
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/approve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminInternalUsesIdApprove
+      tags: [inventory]
+      summary: 'Duyệt ⇒ trừ kho (người duyệt ≠ người tạo, trong hạn mức — T22)'
+      x-permission: 'internal_use:approve'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/reject:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminInternalUsesIdReject
+      tags: [inventory]
+      summary: 'Trả về phiếu tạm'
+      x-permission: 'internal_use:approve'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminInternalUsesIdCancel
+      tags: [inventory]
+      summary: 'Hủy phiếu đã hoàn thành (Master) ⇒ bút toán đảo'
+      x-permission: 'internal_use:approve'
+      x-master-only: true
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages:
+    get:
+      operationId: getAdminSpoilages
+      tags: [inventory]
+      summary: 'Danh sách phiếu hủy hàng (theo phạm vi vị trí)'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ApprovalDocumentStatus'
+        - name: location_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 32
+            description: 'mã phiếu chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLogList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: postAdminSpoilages
+      tags: [inventory]
+      summary: 'Tạo phiếu hủy hàng (phiếu tạm)'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpoilageCreateRequest'
+      responses:
+        '201':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminSpoilagesId
+      tags: [inventory]
+      summary: 'Chi tiết phiếu hủy hàng'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: patchAdminSpoilagesId
+      tags: [inventory]
+      summary: 'Sửa phiếu hủy hàng tạm'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpoilageUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminSpoilagesId
+      tags: [inventory]
+      summary: 'Xóa phiếu hủy hàng tạm'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/lines:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSpoilagesIdLines
+      tags: [inventory]
+      summary: 'Thêm lô vào phiếu tạm'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockLogLineAddRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/lines/{line_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      operationId: patchAdminSpoilagesIdLinesLineId
+      tags: [inventory]
+      summary: 'Sửa lượng của dòng'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockLogLineUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminSpoilagesIdLinesLineId
+      tags: [inventory]
+      summary: 'Bỏ dòng khỏi phiếu tạm'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/photos:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSpoilagesIdPhotos
+      tags: [inventory]
+      summary: 'Gắn ảnh chụp trực tiếp (file đã hoàn tất của chính người gắn)'
+      description: >-
+        Ảnh loại PHOTO_SPOILAGE chụp bằng camera ứng dụng trong 48 giờ, không trùng mã băm ảnh đã có, chưa gắn chứng từ nào. Phiếu hủy bắt buộc ít nhất một ảnh khi gửi / duyệt; gắn được cho cả phiếu hoặc từng dòng.
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockLogPhotoRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/photos/{file_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: deleteAdminSpoilagesIdPhotosFileId
+      tags: [inventory]
+      summary: 'Gỡ ảnh (phiếu tạm)'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/submit:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSpoilagesIdSubmit
+      tags: [inventory]
+      summary: 'Gửi duyệt (tính giá trị theo giá vốn lô)'
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/approve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSpoilagesIdApprove
+      tags: [inventory]
+      summary: 'Duyệt ⇒ trừ kho (người duyệt ≠ người tạo, trong hạn mức — T22)'
+      x-permission: 'spoilage:approve'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/reject:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSpoilagesIdReject
+      tags: [inventory]
+      summary: 'Trả về phiếu tạm'
+      x-permission: 'spoilage:approve'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSpoilagesIdCancel
+      tags: [inventory]
+      summary: 'Hủy phiếu đã hoàn thành (Master) ⇒ bút toán đảo'
+      x-permission: 'spoilage:approve'
+      x-master-only: true
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockLog'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/stocktakes:
     get:
       operationId: getAdminStocktakes
@@ -5903,7 +7179,7 @@ paths:
           in: query
           required: false
           schema:
-            $ref: '#/components/schemas/DocumentStatus'
+            $ref: '#/components/schemas/ApprovalDocumentStatus'
         - name: location_id
           in: query
           required: false
@@ -13797,6 +15073,10 @@ components:
       type: string
       enum: [DRAFT, COMPLETED, CANCELLED]
       description: 'Phiếu tạm / Hoàn thành / Đã hủy (§21.3.2)'
+    ApprovalDocumentStatus:
+      type: string
+      enum: [DRAFT, PENDING_APPROVAL, COMPLETED, CANCELLED]
+      description: 'Chứng từ có duyệt (kiểm kê, hủy hàng, dùng nội bộ): Phiếu tạm / Chờ duyệt / Hoàn thành / Đã hủy'
     QcResult:
       type: string
       enum: [PASS, PARTIAL, FAIL]
@@ -15105,6 +16385,308 @@ components:
         next_after:
           type: [string, 'null']
           format: uuid
+    StockLogLineInput:
+      type: object
+      additionalProperties: false
+      required: [batch_id]
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        qty_g:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+          description: 'gam (hàng cân)'
+        qty_units:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+          description: 'số đơn vị (hàng đếm) / số quả (hàng cân theo quả)'
+    SpoilageCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [location_id, reason_code, lines]
+      properties:
+        location_id:
+          type: string
+          format: uuid
+        reason_code:
+          type: string
+          pattern: '^[A-Z][A-Z_]{1,31}$'
+          description: 'mã lý do nhóm SPOILAGE (OTHER cần ghi chú)'
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+          description: 'ghi chú'
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/StockLogLineInput'
+    SpoilageUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      minProperties: 2
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        reason_code:
+          type: string
+          pattern: '^[A-Z][A-Z_]{1,31}$'
+          description: 'mã lý do nhóm SPOILAGE'
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+          description: 'ghi chú'
+    InternalUseCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [location_id, purpose, lines]
+      properties:
+        location_id:
+          type: string
+          format: uuid
+        purpose:
+          type: string
+          pattern: '^[A-Z][A-Z_]{1,31}$'
+          description: 'DISPLAY (trưng bày / trang trí), PARTNER_GIFT (biếu tặng đối tác — cần người nhận), STAFF_USE (nhân viên dùng — cần người nhận), PHOTO_SAMPLE (làm mẫu chụp ảnh), OTHER (cần ghi chú)'
+        recipient:
+          type: [string, 'null']
+          maxLength: 200
+          description: 'người nhận'
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+          description: 'ghi chú'
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/StockLogLineInput'
+    InternalUseUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      minProperties: 2
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        purpose:
+          type: string
+          pattern: '^[A-Z][A-Z_]{1,31}$'
+          description: 'mục đích'
+        recipient:
+          type: [string, 'null']
+          maxLength: 200
+          description: 'người nhận'
+        note:
+          type: [string, 'null']
+          maxLength: 2000
+          description: 'ghi chú'
+    StockLogLineAddRequest:
+      type: object
+      additionalProperties: false
+      required: [version, batch_id]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        batch_id:
+          type: string
+          format: uuid
+        qty_g:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+          description: 'gam (hàng cân)'
+        qty_units:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+          description: 'số đơn vị (hàng đếm) / số quả (hàng cân theo quả)'
+    StockLogLineUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        qty_g:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+          description: 'gam (hàng cân)'
+        qty_units:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+          description: 'số đơn vị (hàng đếm) / số quả (hàng cân theo quả)'
+    StockLogPhotoRequest:
+      type: object
+      additionalProperties: false
+      required: [version, file_id]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2000000000
+        file_id:
+          type: string
+          format: uuid
+        line_id:
+          type: string
+          format: uuid
+          description: 'gắn cho một dòng (chỉ phiếu hủy); bỏ trống = cả phiếu'
+    StockLog:
+      type: object
+      description: 'Phiếu hủy hàng / phiếu dùng nội bộ. reason = mã lý do hủy hoặc mã mục đích. lines chỉ có ở chi tiết (danh sách có line_count).'
+      required: [id, code, status, version, location, reason, note, recipient, total_value, stocktake, created_by, created_at, submitted_at, approved_by, completed_at, cancelled_at, cancel_reason, photos]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        status:
+          $ref: '#/components/schemas/ApprovalDocumentStatus'
+        version:
+          type: integer
+        location:
+          type: object
+          required: [id, code, name, store_id, warehouse_id]
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            name:
+              type: string
+            store_id:
+              type: [string, 'null']
+            warehouse_id:
+              type: [string, 'null']
+        reason:
+          type: string
+        note:
+          type: [string, 'null']
+        recipient:
+          type: [string, 'null']
+        total_value:
+          type: [integer, 'null']
+          description: 'tổng giá trị theo giá vốn (đồng) — tính lúc gửi; null nếu có lô chờ giá'
+        stocktake:
+          type: [object, 'null']
+          description: 'phiếu kiểm sinh ra phiếu hủy ("hủy ngay")'
+          required: [id, code]
+          properties:
+            id:
+              type: string
+              format: uuid
+            code:
+              type: string
+        created_by:
+          type: object
+          required: [id, name]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+        submitted_at:
+          type: [string, 'null']
+          format: date-time
+        approved_by:
+          type: [string, 'null']
+        completed_at:
+          type: [string, 'null']
+          format: date-time
+        cancelled_at:
+          type: [string, 'null']
+          format: date-time
+        cancel_reason:
+          type: [string, 'null']
+        photos:
+          type: array
+          items:
+            type: object
+            required: [file_id, line_id, captured_at]
+            properties:
+              file_id:
+                type: string
+                format: uuid
+              line_id:
+                type: [string, 'null']
+              captured_at:
+                type: [string, 'null']
+                format: date-time
+        line_count:
+          type: integer
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, batch, sku, qty_g, qty_units, value_amount]
+            properties:
+              id:
+                type: string
+                format: uuid
+              batch:
+                type: object
+                required: [id, code, expiry_date]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  code:
+                    type: string
+                  expiry_date:
+                    type: [string, 'null']
+                    format: date
+              sku:
+                type: object
+                required: [id, sku_code, name, sale_unit_type]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  sku_code:
+                    type: string
+                  name:
+                    type: string
+                  sale_unit_type:
+                    type: string
+              qty_g:
+                type: integer
+              qty_units:
+                type: integer
+              value_amount:
+                type: [integer, 'null']
+    StockLogList:
+      type: object
+      required: [items, next_after]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockLog'
+        next_after:
+          type: [string, 'null']
     StocktakeCreateRequest:
       type: object
       required: [location_id]
@@ -15224,7 +16806,7 @@ components:
           type: string
           description: 'KK{yyMMdd}-{số}'
         status:
-          $ref: '#/components/schemas/DocumentStatus'
+          $ref: '#/components/schemas/ApprovalDocumentStatus'
         version:
           type: integer
         location:
@@ -15302,7 +16884,7 @@ components:
               code:
                 type: string
               status:
-                $ref: '#/components/schemas/DocumentStatus'
+                $ref: '#/components/schemas/ApprovalDocumentStatus'
         lines:
           type: array
           items:

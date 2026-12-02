@@ -142,6 +142,7 @@ CREATE TABLE "core"."internal_use_logs" (
     "location_id" UUID NOT NULL,
     "status" "core"."DocumentStatus" NOT NULL DEFAULT 'DRAFT',
     "purpose" TEXT NOT NULL,
+    "recipient" TEXT,
     "note" TEXT,
     "total_value" BIGINT,
     "version" INTEGER NOT NULL DEFAULT 0,
@@ -381,6 +382,7 @@ ALTER TABLE core.spoilage_lines
 ALTER TABLE core.internal_use_logs
   ADD CONSTRAINT internal_use_logs_code CHECK (code ~ '^XD[0-9]{6}-[0-9]{1,6}$'),
   ADD CONSTRAINT internal_use_logs_purpose CHECK (length(btrim(purpose)) BETWEEN 1 AND 200),
+  ADD CONSTRAINT internal_use_logs_recipient CHECK (recipient IS NULL OR length(btrim(recipient)) BETWEEN 1 AND 200),
   ADD CONSTRAINT internal_use_logs_note CHECK (note IS NULL OR length(note) <= 2000),
   ADD CONSTRAINT internal_use_logs_value CHECK (total_value IS NULL OR total_value >= 0),
   ADD CONSTRAINT internal_use_logs_approver CHECK (approved_by IS NULL OR approved_by <> created_by),
@@ -779,7 +781,7 @@ GRANT UPDATE (reason_code, note, total_value, status, version, updated_at, appro
 GRANT DELETE ON core.spoilage_logs TO app_rw;
 GRANT UPDATE (qty_g, qty_units, value_amount) ON core.spoilage_lines TO app_rw;
 GRANT DELETE ON core.spoilage_lines TO app_rw;
-GRANT UPDATE (purpose, note, total_value, status, version, updated_at, approved_by, completed_by, cancelled_by,
+GRANT UPDATE (purpose, recipient, note, total_value, status, version, updated_at, approved_by, completed_by, cancelled_by,
               cancel_reason) ON core.internal_use_logs TO app_rw;
 GRANT DELETE ON core.internal_use_logs TO app_rw;
 GRANT UPDATE (qty_g, qty_units, value_amount) ON core.internal_use_lines TO app_rw;

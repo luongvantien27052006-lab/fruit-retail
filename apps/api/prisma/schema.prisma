@@ -1805,6 +1805,8 @@ model InternalUseLog {
   locationId   String            @map("location_id") @db.Uuid
   status       DocumentStatus    @default(DRAFT)
   purpose      String
+  /// người nhận (biếu tặng đối tác, nhân viên dùng) — §21.3.4
+  recipient    String?
   note         String?
   totalValue   BigInt?           @map("total_value")
   version      Int               @default(0)

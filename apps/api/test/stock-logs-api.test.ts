@@ -1,0 +1,298 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { type AdminEnv, type Client, startAdminEnv } from './helpers/admin-env';
+import { schemaErrors } from './helpers/contract';
+
+// CP06 lát 5 — phiếu hủy hàng (§5.9, T22) + phiếu dùng nội bộ (§21.3.4) + ảnh chứng từ.
+type Log = {
+  id: string;
+  code: string;
+  version: number;
+  status: string;
+  total_value: number | null;
+  photos: { file_id: string; line_id: string | null }[];
+  lines: { id: string; qty_g: number; value_amount: number | null }[];
+};
+
+describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
+  let e: AdminEnv;
+  let sm: Client & { storeId: string; userId: string };
+  let sm2: Client & { storeId: string; userId: string };
+  let shelf: string;
+  let supplier: string;
+  let cat: string;
+  const err = (r: { status: number; body: { code?: string } }) => [r.status, r.body.code];
+
+  beforeAll(async () => {
+    e = await startAdminEnv();
+    supplier = randomUUID();
+    await e.db.q(`INSERT INTO core.suppliers (id, code, name, type) VALUES ($1, $2, 'Vườn', 'FARM')`, [
+      supplier,
+      `N${e.hex()}`,
+    ]);
+    cat = randomUUID();
+    await e.db.q(`INSERT INTO core.categories (id, name) VALUES ($1, $2)`, [cat, `DM ${e.hex()}`]);
+    sm = await e.storeManager();
+    // cửa hàng trưởng thứ hai của CÙNG cửa hàng (người duyệt ≠ người tạo)
+    sm2 = await e.storeManager({ storeId: sm.storeId });
+    shelf = randomUUID();
+    await e.db.q(`INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'SHELF', 'KE', 'Kệ')`, [
+      shelf,
+      sm.storeId,
+    ]);
+  }, 300_000);
+  afterAll(async () => {
+    await e?.close();
+  });
+
+  async function sku(name: string) {
+    const prod = randomUUID();
+    await e.db.q(`INSERT INTO core.products (id, category_id, name) VALUES ($1, $2, $3)`, [prod, cat, name]);
+    const id = randomUUID();
+    await e.db.q(
+      `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type, shelf_life_days) VALUES ($1, $2, $3, $4, 'WEIGHT', 10)`,
+      [id, prod, `S-${e.hex()}`, name],
+    );
+    return id;
+  }
+  async function stock(skuId: string, g: number, perKg: number) {
+    const r = await e.master.post('/admin/receipts', {
+      supplier_id: supplier,
+      location_id: shelf,
+      lines: [{ sku_id: skuId, containers: 0, gross_g: g, invoice_price_per_kg: perKg }],
+    });
+    const d = await e.master.post(`/admin/receipts/${r.body.id as string}/complete`, { version: r.body.version });
+    expect(d.status).toBe(200);
+    return (d.body as { lines: { batch: { id: string } }[] }).lines[0]?.batch.id as string;
+  }
+  const bal = async (batch: string) =>
+    Number(
+      (
+        await e.db.q(`SELECT on_hand_g::int AS g FROM core.stock_balances WHERE location_id = $1 AND batch_id = $2`, [
+          shelf,
+          batch,
+        ])
+      )[0]?.['g'] ?? 0,
+    );
+  /** ảnh đã hoàn tất (giả lập presign → complete) */
+  async function photo(owner: string, o: { ageH?: number; kind?: string; dupOf?: string } = {}) {
+    const id = randomUUID();
+    const sha = randomBytes(32);
+    await e.db.q(
+      `INSERT INTO core.files (id, kind, mime, storage_key, final_key, declared_bytes, declared_sha256, bytes, sha256, status,
+                               capture_source, captured_at, created_by, completed_at, duplicate_of_id)
+       VALUES ($1, $2, 'image/jpeg', $3, $4, 100, $5, 100, $5, 'READY', 'CAMERA', now() - make_interval(hours => $6), $7, now(), $8)`,
+      [id, o.kind ?? 'PHOTO_SPOILAGE', `files/t/${id}`, `final/t/${id}`, sha, o.ageH ?? 0, owner, o.dupOf ?? null],
+    );
+    return id;
+  }
+  const ledgerOk = async () => expect(await e.db.q('SELECT * FROM core.stock_reconcile()')).toEqual([]);
+  /** cùng truy vấn cảnh báo pendingSpoilage của lệnh đối soát */
+  const pending = async () =>
+    (
+      await e.db.q(
+        `SELECT s.code FROM core.spoilage_logs s JOIN core.stocktakes k ON k.id = s.stocktake_id
+          WHERE k.status = 'COMPLETED' AND s.status <> 'COMPLETED'`,
+      )
+    ).map((x) => x['code']);
+  const ok = (r: { status: number; body: unknown }, status = 200) => {
+    expect(r.status, JSON.stringify(r.body)).toBe(status);
+    expect(schemaErrors('StockLog', r.body)).toEqual([]);
+    return r.body as Log;
+  };
+
+  it('T22: phiếu hủy 2.000.000đ, cửa hàng trưởng hạn mức 1.000.000đ ⇒ chờ Master duyệt; ảnh bắt buộc; Master hủy ⇒ đảo', async () => {
+    const durian = await sku('Sầu riêng');
+    const b = await stock(durian, 10000, 400000);
+    let s = ok(
+      await sm.post('/admin/spoilages', {
+        location_id: shelf,
+        reason_code: 'ROTTEN',
+        lines: [{ batch_id: b, qty_g: 5000 }],
+      }),
+      201,
+    );
+    expect(s.code).toMatch(/^HH\d{6}-\d+$/);
+    // chưa có ảnh ⇒ không gửi được
+    expect(err(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    // ảnh của người khác / ảnh cũ / ảnh trùng / sai loại ⇒ từ chối
+    const others = await photo(sm2.userId);
+    expect(err(await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: others }))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
+    const old = await photo(sm.userId, { ageH: 72 });
+    expect(err(await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: old }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const dup = await photo(sm.userId, { dupOf: old });
+    expect(err(await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: dup }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const receipt = await photo(sm.userId, { kind: 'PHOTO_RECEIPT' });
+    expect(err(await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: receipt }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const pic = await photo(sm.userId);
+    s = ok(
+      await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: pic, line_id: s.lines[0]?.id }),
+    );
+    expect(s.photos).toEqual([expect.objectContaining({ file_id: pic, line_id: s.lines[0]?.id })]);
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
+    expect(s).toMatchObject({ status: 'PENDING_APPROVAL', total_value: 2000000 });
+    // người tạo không tự duyệt; cửa hàng trưởng khác vượt hạn mức; Master duyệt
+    expect(err(await sm.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    expect(err(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    expect(await bal(b)).toBe(10000);
+    s = ok(await e.master.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }));
+    expect(s.status).toBe('COMPLETED');
+    expect(await bal(b)).toBe(5000);
+    expect(
+      await e.db.q(
+        `SELECT qty_g::int AS g, cost_amount::int AS v, reason_code FROM core.stock_movements WHERE source_id = $1`,
+        [s.id],
+      ),
+    ).toEqual([{ g: -5000, v: -2000000, reason_code: 'ROTTEN' }]);
+    // ảnh đã gắn chứng từ không gắn lại được ở phiếu khác
+    const s2 = ok(
+      await sm.post('/admin/spoilages', {
+        location_id: shelf,
+        reason_code: 'ROTTEN',
+        lines: [{ batch_id: b, qty_g: 100 }],
+      }),
+      201,
+    );
+    expect(err(await sm.post(`/admin/spoilages/${s2.id}/photos`, { version: s2.version, file_id: pic }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    // hủy phiếu đã hoàn thành: chỉ Master
+    expect(err(await sm.post(`/admin/spoilages/${s.id}/cancel`, { version: s.version, reason: 'Nhầm lô' }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    ok(await e.master.post(`/admin/spoilages/${s.id}/cancel`, { version: s.version, reason: 'Nhầm lô' }));
+    expect(await bal(b)).toBe(10000);
+    await ledgerOk();
+  });
+
+  it('trong hạn mức: cửa hàng trưởng khác duyệt; hai phiếu cùng lô vượt tồn ⇒ phiếu thứ hai không duyệt được', async () => {
+    const lime = await sku('Chanh');
+    const b = await stock(lime, 4000, 30000);
+    const mk = async () => {
+      let s = ok(
+        await sm.post('/admin/spoilages', {
+          location_id: shelf,
+          reason_code: 'OVERRIPE',
+          lines: [{ batch_id: b, qty_g: 3000 }],
+        }),
+        201,
+      );
+      s = ok(await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: await photo(sm.userId) }));
+      return ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
+    };
+    const a = await mk();
+    const c = await mk();
+    expect(a.total_value).toBe(90000);
+    ok(await sm2.post(`/admin/spoilages/${a.id}/approve`, { version: a.version }));
+    expect(await bal(b)).toBe(1000);
+    expect(err(await sm2.post(`/admin/spoilages/${c.id}/approve`, { version: c.version }))).toEqual([
+      422,
+      'STOCK_INSUFFICIENT',
+    ]);
+    // trả về ⇒ sửa lượng ⇒ gửi lại ⇒ duyệt
+    const rj = ok(await sm2.post(`/admin/spoilages/${c.id}/reject`, { version: c.version, reason: 'Sửa lượng' }));
+    const up = ok(
+      await sm.patch(`/admin/spoilages/${c.id}/lines/${rj.lines[0]?.id}`, { version: rj.version, qty_g: 1000 }),
+    );
+    const sub = ok(await sm.post(`/admin/spoilages/${c.id}/submit`, { version: up.version }));
+    ok(await sm2.post(`/admin/spoilages/${c.id}/approve`, { version: sub.version }));
+    expect(await bal(b)).toBe(0);
+  });
+
+  it('dùng nội bộ: biếu tặng cần người nhận; ảnh tùy chọn; phát sinh INTERNAL_USE', async () => {
+    const orange = await sku('Cam');
+    const b = await stock(orange, 6000, 50000);
+    expect(
+      err(
+        await sm.post('/admin/internal-uses', {
+          location_id: shelf,
+          purpose: 'PARTNER_GIFT',
+          lines: [{ batch_id: b, qty_g: 2000 }],
+        }),
+      ),
+    ).toEqual([400, 'INVALID_REQUEST']);
+    let u = ok(
+      await sm.post('/admin/internal-uses', {
+        location_id: shelf,
+        purpose: 'PARTNER_GIFT',
+        recipient: 'Công ty Ánh Dương',
+        lines: [{ batch_id: b, qty_g: 2000 }],
+      }),
+      201,
+    );
+    expect(u.code).toMatch(/^XD\d{6}-\d+$/);
+    u = ok(await sm.post(`/admin/internal-uses/${u.id}/submit`, { version: u.version }));
+    expect(u).toMatchObject({ status: 'PENDING_APPROVAL', total_value: 100000 });
+    u = ok(await sm2.post(`/admin/internal-uses/${u.id}/approve`, { version: u.version }));
+    expect(await bal(b)).toBe(4000);
+    expect(
+      await e.db.q(`SELECT movement_type::text AS t, qty_g::int AS g FROM core.stock_movements WHERE source_id = $1`, [
+        u.id,
+      ]),
+    ).toEqual([{ t: 'INTERNAL_USE', g: -2000 }]);
+  });
+
+  it('phiếu hủy sinh từ kiểm kê: không sửa trực tiếp; gửi sau khi phiếu kiểm hoàn thành; đối soát hết cảnh báo', async () => {
+    const guava = await sku('Ổi');
+    const b = await stock(guava, 5000, 20000);
+    let st = (await sm.post('/admin/stocktakes', { location_id: shelf, sku_ids: [guava] })).body as {
+      id: string;
+      version: number;
+      lines: { id: string }[];
+      spoilages: { id: string }[];
+    };
+    st = (
+      await sm.post(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}/spoil`, {
+        version: st.version,
+        qty_g: 500,
+        reason_code: 'DAMAGED_TRANSPORT',
+      })
+    ).body as typeof st;
+    const spId = st.spoilages[0]?.id as string;
+    let sp = ok(await sm.get(`/admin/spoilages/${spId}`));
+    expect(
+      err(await sm.patch(`/admin/spoilages/${spId}/lines/${sp.lines[0]?.id}`, { version: sp.version, qty_g: 100 })),
+    ).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    expect(err(await sm.delete(`/admin/spoilages/${spId}`))).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    // ảnh gắn được; gửi khi phiếu kiểm còn tạm ⇒ chặn
+    sp = ok(await sm.post(`/admin/spoilages/${spId}/photos`, { version: sp.version, file_id: await photo(sm.userId) }));
+    expect(err(await sm.post(`/admin/spoilages/${spId}/submit`, { version: sp.version }))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    // đếm 4.500 (khớp sau khi tách 500 hủy) ⇒ phiếu kiểm hoàn thành; đối soát cảnh báo phiếu hủy còn treo
+    st = (
+      await sm.patch(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}`, { version: st.version, counted_g: 4500 })
+    ).body as typeof st;
+    expect((await sm.post(`/admin/stocktakes/${st.id}/submit`, { version: st.version })).body.status).toBe('COMPLETED');
+    expect(await pending()).toContain(sp.code);
+    sp = ok(await sm.post(`/admin/spoilages/${spId}/submit`, { version: sp.version }));
+    ok(await sm2.post(`/admin/spoilages/${spId}/approve`, { version: sp.version }));
+    expect(await bal(b)).toBe(4500);
+    await ledgerOk();
+    expect(await pending()).not.toContain(sp.code);
+  });
+});

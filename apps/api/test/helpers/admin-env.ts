@@ -46,7 +46,7 @@ export interface AdminEnv {
   /** Master step-up còn hạn (5 phút) */
   masterStepUp(): Promise<Client>;
   /** cửa hàng trưởng đăng nhập PIN trên máy POS đã kích hoạt của một cửa hàng mới */
-  storeManager(o?: { grants?: string[] }): Promise<Client & { storeId: string; userId: string }>;
+  storeManager(o?: { grants?: string[]; storeId?: string }): Promise<Client & { storeId: string; userId: string }>;
   /** máy POS đăng ký xong, PENDING */
   pendingDevice(storeId: string): Promise<{ id: string; pairingCode: string }>;
   hex(n?: number): string;
@@ -196,10 +196,11 @@ export async function startAdminEnv(o: { s3?: boolean } = {}): Promise<AdminEnv>
   }
 
   /** grants: mã quyền cấp riêng phạm vi STORE (cửa hàng của chính người này) — cấp TRƯỚC khi đăng nhập */
-  async function storeManager(o: { grants?: string[] } = {}) {
-    const storeId = randomUUID();
-    const sc = `S${hex()}`;
-    await db.q(`INSERT INTO core.stores (id, code, name) VALUES ($1, $2, $2)`, [storeId, sc]);
+  /** cửa hàng trưởng đăng nhập qua máy bán hàng của cửa hàng — `storeId` có sẵn ⇒ người thứ hai cùng cửa hàng */
+  async function storeManager(o: { grants?: string[]; storeId?: string } = {}) {
+    const storeId = o.storeId ?? randomUUID();
+    if (!o.storeId)
+      await db.q(`INSERT INTO core.stores (id, code, name) VALUES ($1, $2, $2)`, [storeId, `S${hex()}`]);
     const userId = randomUUID();
     const code = `NV${hex()}`;
     const pin = '246813';

@@ -56,6 +56,20 @@ CREATE TRIGGER landed_cost_reversal_guard BEFORE INSERT OR UPDATE ON core.landed
 CREATE TRIGGER landed_cost_reversal_guard BEFORE INSERT ON core.landed_cost_allocations
   FOR EACH ROW EXECUTE FUNCTION core.landed_cost_reversal_guard();
 
+-- khoản đảo phải được phân bổ ngay trong cùng transaction (không để khoản đảo "rỗng" chiếm chỗ đảo của khoản gốc)
+CREATE OR REPLACE FUNCTION core.landed_cost_reversal_allocated() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM core.landed_cost_entries WHERE id = NEW.id AND allocated_at IS NULL) THEN
+    RAISE EXCEPTION 'landed_cost_entries: khoản đảo phải phân bổ trong cùng transaction' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER landed_cost_reversal_allocated AFTER INSERT ON core.landed_cost_entries
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.reversal_of_id IS NOT NULL)
+  EXECUTE FUNCTION core.landed_cost_reversal_allocated();
+
 -- ── 2. Sổ kho: COST_EXPENSE chỉ có tiền (như COST_ADJUST) ──
 ALTER TABLE core.stock_movements DROP CONSTRAINT stock_movements_sign;
 ALTER TABLE core.stock_movements
@@ -76,7 +90,8 @@ ALTER TABLE core.stock_movements
       ELSE qty_g <> 0 OR qty_units <> 0  -- TRANSFER_VARIANCE, STOCKTAKE_ADJ: hai chiều
     END);
 
--- ── 3. Sửa giá nhập đã có: điều chỉnh giá vốn có thể nằm trọn ở phần đã bán (COST_EXPENSE) khi lô đã hết ──
+-- ── 3. Sửa giá nhập / chi phí nhập của lô đã có giá: phải kèm điều chỉnh giá vốn trong sổ kho (COST_ADJUST hoặc
+--      COST_EXPENSE — có thể nằm trọn ở phần đã bán khi lô đã hết) ──
 CREATE OR REPLACE FUNCTION core.inventory_batches_cost_check() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
@@ -90,10 +105,12 @@ BEGIN
     PERFORM core.inventory_batch_landed_check(NEW.id);
   END IF;
   -- "cùng transaction": stock_movements_guard đặt created_at := now() = thời điểm bắt đầu transaction
-  IF OLD.invoice_amount IS NOT NULL AND NEW.invoice_amount IS DISTINCT FROM OLD.invoice_amount
+  IF OLD.invoice_amount IS NOT NULL
+     AND (NEW.invoice_amount IS DISTINCT FROM OLD.invoice_amount OR NEW.landed_extra_amount <> OLD.landed_extra_amount)
      AND NOT EXISTS (SELECT 1 FROM core.stock_movements
                       WHERE batch_id = NEW.id AND movement_type IN ('COST_ADJUST', 'COST_EXPENSE') AND created_at = now()) THEN
-    RAISE EXCEPTION 'inventory_batches: sửa giá nhập đã có phải ghi điều chỉnh giá vốn vào sổ kho' USING ERRCODE = '23514';
+    RAISE EXCEPTION 'inventory_batches: sửa giá / chi phí nhập của lô đã có giá phải ghi điều chỉnh giá vốn vào sổ kho'
+      USING ERRCODE = '23514';
   END IF;
   RETURN NULL;
 END $$;

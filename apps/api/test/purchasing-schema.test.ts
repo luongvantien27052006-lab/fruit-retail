@@ -235,6 +235,14 @@ describe('0012_purchasing_ledger', () => {
     for (const l of lines) out.push(await batch(skuId, { line: l }));
     return out;
   };
+  /** đổi chi phí lô đã có giá phải kèm điều chỉnh giá vốn trong sổ kho cùng transaction (0016) */
+  const costMove = (q: (sql: string, p?: unknown[]) => Promise<unknown>, b: string) =>
+    q(
+      `INSERT INTO core.stock_movements (id, business_date, location_id, batch_id, sku_id, movement_type, qty_g, qty_units,
+         cost_amount, source_type, source_id, created_by)
+       VALUES ($1, current_date, $2, $3, $4, 'COST_ADJUST', 0, 0, 1, 'test', $5, $6)`,
+      [id(), whLoc, b, skuId, id(), userId],
+    );
   const ret = async () => {
     const r = id();
     await app(
@@ -342,6 +350,8 @@ describe('0012_purchasing_ledger', () => {
       );
       await q(`UPDATE core.inventory_batches SET landed_extra_amount = 300000 WHERE id = $1`, [b1]);
       await q(`UPDATE core.inventory_batches SET landed_extra_amount = 200000 WHERE id = $1`, [b2]);
+      await costMove(q, b1);
+      await costMove(q, b2);
       await q(`UPDATE core.landed_cost_entries SET allocated_at = now() WHERE id = $1`, [e]);
       return true;
     });
@@ -362,6 +372,7 @@ describe('0012_purchasing_ledger', () => {
         await q(`UPDATE core.inventory_batches SET landed_extra_amount = landed_extra_amount + 99999 WHERE id = $1`, [
           b1,
         ]);
+        await costMove(q, b1);
         await q(`UPDATE core.landed_cost_entries SET allocated_at = now() WHERE id = $1`, [e2]);
       }),
     ).rejects.toThrow(/tổng phân bổ/);
@@ -405,6 +416,7 @@ describe('0012_purchasing_ledger', () => {
         await q(`UPDATE core.inventory_batches SET landed_extra_amount = landed_extra_amount + 1000 WHERE id = $1`, [
           b,
         ]);
+        await costMove(q, b);
         await q(`UPDATE core.landed_cost_entries SET allocated_at = now() WHERE id = $1`, [entry]);
       });
     await expect(allocate(id(), foreign)).rejects.toThrow(/không thuộc phiếu nhận/);

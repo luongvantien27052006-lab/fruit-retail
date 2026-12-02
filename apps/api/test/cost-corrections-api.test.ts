@@ -333,4 +333,63 @@ describe('Sửa giá trị lô đã bán / đảo chi phí nhập (CP06 lát 6)'
       'INVALID_STATE_TRANSITION',
     ]);
   });
+  it('trả hàng → sửa giá → hủy phiếu trả ⇒ giá trị tồn theo giá mới, phần chi phí của phiếu trả không treo', async () => {
+    const { batch } = await received(10000, 20000); // 200.000
+    const ret = await e.master.post('/admin/supplier-returns', {
+      supplier_id: supplierId,
+      location_id: whLoc,
+      reason: 'Hàng dập',
+      lines: [{ batch_id: batch, qty_g: 5000 }],
+    });
+    expect(ret.status).toBe(201);
+    const done = await e.master.post(`/admin/supplier-returns/${ret.body.id as string}/complete`, {
+      version: ret.body.version,
+    });
+    expect(done.status).toBe(200);
+    const set = await stepped.post(`/admin/batches/${batch}/cost`, {
+      version: await version(batch),
+      invoice_amount: 300000,
+      reason: 'Nhà cung cấp tính lại',
+    });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    await valuesExact(batch);
+    const c = await e.master.post(`/admin/supplier-returns/${ret.body.id as string}/cancel`, {
+      version: done.body.version,
+      reason: 'Nhà cung cấp không nhận',
+    });
+    expect(c.status, JSON.stringify(c.body)).toBe(200);
+    await valuesExact(batch); // 10 kg × giá mới = 300.000
+    expect(
+      (
+        await e.db.q(
+          `SELECT COALESCE(sum(cost_amount), 0)::int AS v FROM core.stock_movements WHERE batch_id = $1 AND movement_type <> 'COST_EXPENSE'`,
+          [batch],
+        )
+      )[0],
+    ).toEqual({ v: 300000 });
+    // phần đã bán = 0 ⇒ tổng giá vốn ghi thẳng bằng 0
+    expect(
+      (
+        await e.db.q(
+          `SELECT COALESCE(sum(cost_amount), 0)::int AS v FROM core.stock_movements WHERE batch_id = $1 AND movement_type = 'COST_EXPENSE'`,
+          [batch],
+        )
+      )[0],
+    ).toEqual({ v: 0 });
+  });
+
+  it('cơ sở dữ liệu: khoản đảo không phân bổ / đổi chi phí lô có giá không ghi sổ ⇒ chặn lúc commit', async () => {
+    const { receipt, batch } = await received(1000, 10000, 1000);
+    const entry = receipt.costs[0]?.id as string;
+    await expect(
+      e.db.q(
+        `INSERT INTO core.landed_cost_entries (id, receipt_id, type_code, amount, method, payer, reversal_of_id, created_by)
+         VALUES ($1, $2, 'BOC_XEP', -1000, 'NET_WEIGHT', 'SUPPLIER', $3, $4)`,
+        [randomUUID(), receipt.id, entry, e.masterId],
+      ),
+    ).rejects.toThrow(/phân bổ/);
+    await expect(
+      e.db.q(`UPDATE core.inventory_batches SET landed_extra_amount = 0 WHERE id = $1`, [batch]),
+    ).rejects.toThrow();
+  });
 });

@@ -1,4 +1,4 @@
-import { postCostChange } from '../inventory/cost-posting';
+import { postCostChange, revalueAfterCancel } from '../inventory/cost-posting';
 import { Inject, Injectable } from '@nestjs/common';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
@@ -349,6 +349,7 @@ export class SupplierReturnsService {
           },
         }),
       );
+    await revalueAfterCancel(this.tx, originals, p.userId, 'RETURN_CANCELLED_REVALUE');
     await syncBatchStatus(this.tx, batchIds); // hàng quay lại ⇒ mở lại lô
     await this.tx.supplierReturn.update({
       where: { id },

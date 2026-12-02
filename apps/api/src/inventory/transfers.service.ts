@@ -1,3 +1,4 @@
+import { revalueAfterCancel } from './cost-posting';
 import { Inject, Injectable } from '@nestjs/common';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
@@ -622,6 +623,7 @@ export class TransfersService {
         })),
         vnDay(),
       );
+      await revalueAfterCancel(this.tx, originals, p.userId, 'TRANSFER_CANCELLED_REVALUE');
       reversed = originals.length;
     }
     await this.tx.transfer.update({

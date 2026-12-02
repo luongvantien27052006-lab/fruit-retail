@@ -1,3 +1,4 @@
+import { revalueAfterCancel } from './cost-posting';
 import { ClsService } from 'nestjs-cls';
 import { v7 as uuidv7 } from 'uuid';
 import { stockBase, type SaleUnitType } from '../catalog/catalog-rules';
@@ -561,6 +562,7 @@ export abstract class StockLogsBase {
       })),
       vnDay(),
     );
+    await revalueAfterCancel(this.tx, originals, p.userId, `${this.kind.movement}_CANCELLED_REVALUE`);
     await this.patchHeader(id, { status: 'CANCELLED', cancelledBy: p.userId, cancelReason: reason, bumpVersion: true });
     const out = await this.load(id);
     await this.ao.recordAudit({

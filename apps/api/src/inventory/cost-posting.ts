@@ -121,3 +121,45 @@ export async function postCostChange(db: Db, c: CostPosting): Promise<{ adjusted
     });
   return { adjusted, expensed };
 }
+
+/**
+ * Sau khi hủy chứng từ bằng bút toán đảo (đảo theo giá vốn LÚC GHI GỐC): nếu giá lô đã đổi giữa chừng (sửa giá, chi phí
+ * đến muộn, đảo chi phí), giá trị tồn ở các vị trí bị ảnh hưởng lệch giá lô hiện tại ⇒ đưa về đúng, phần chênh vào giá vốn
+ * / chi phí (review database CP06 lát 6 — Q1). Bỏ qua vị trí đang vận chuyển (nhận / hủy dùng giá trị lúc xuất). Nguồn
+ * riêng mỗi lần (`cost_revalue`) — không đụng chỉ mục "mỗi dòng nguồn một phát sinh" của chứng từ gốc.
+ */
+export async function revalueAfterCancel(
+  db: Db,
+  touched: { locationId: string; batchId: string }[],
+  createdBy: string,
+  reason: string,
+) {
+  if (!touched.length) return;
+  const locIds = [...new Set(touched.map((t) => t.locationId))];
+  const transit = new Set(
+    (await db.location.findMany({ where: { id: { in: locIds }, type: 'IN_TRANSIT' }, select: { id: true } })).map(
+      (l) => l.id,
+    ),
+  );
+  const byBatch = new Map<string, string[]>();
+  for (const t of touched) {
+    if (transit.has(t.locationId)) continue;
+    const l = byBatch.get(t.batchId) ?? [];
+    if (!l.includes(t.locationId)) l.push(t.locationId);
+    byBatch.set(t.batchId, l);
+  }
+  for (const [batchId, locs] of [...byBatch].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const sorted = [...locs].sort();
+    await postCostChange(db, {
+      batchId,
+      delta: 0n,
+      locationIds: sorted,
+      expenseLocationId: sorted[0] as string,
+      sourceType: 'cost_revalue',
+      sourceId: uuidv7(),
+      adjustReason: reason,
+      expenseReason: reason,
+      createdBy,
+    });
+  }
+}

@@ -1,3 +1,4 @@
+import { revalueAfterCancel } from './cost-posting';
 import { Inject, Injectable } from '@nestjs/common';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
@@ -635,6 +636,7 @@ export class StocktakesService {
       })),
       vnDay(),
     );
+    await revalueAfterCancel(this.tx, originals, p.userId, 'STOCKTAKE_CANCELLED_REVALUE');
     await this.tx.stocktake.update({
       where: { id },
       data: { status: 'CANCELLED', cancelledBy: p.userId, cancelReason: reason, version: { increment: 1 } },

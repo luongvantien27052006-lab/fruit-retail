@@ -5757,7 +5757,7 @@ paths:
       tags: [inventory]
       summary: 'Nhận hàng (cân / đếm lại), ghi lệch'
       description: >-
-        Lệch vượt 200 g hoặc vượt 1% lượng xuất, hoặc lệch số quả / số đơn vị bất kỳ ⇒ bắt buộc variance_reason. Lệch ghi phát sinh TRANSFER_VARIANCE tại vị trí đang vận chuyển.
+        Lệch TRÊN 10% lượng xuất (gam, số quả hoặc số đơn vị) ⇒ bắt buộc variance_reason; dưới ngưỡng vẫn ghi lệch. Lệch ghi phát sinh TRANSFER_VARIANCE tại vị trí đang vận chuyển.
       x-permission: 'transfer:receive'
       x-spec-ref: '§5.10'
       x-detail-cp: CP06
@@ -5853,7 +5853,7 @@ paths:
       tags: [inventory]
       summary: 'Hủy phiếu điều chuyển (đảo phát sinh nếu đã xuất)'
       description: >-
-        Trước khi nhận: transfer:ship ở nơi xuất hoặc Master. Đã nhận: chỉ Master, khi hàng nhận còn nguyên ở nơi nhận.
+        Trước khi nhận: transfer:ship ở nơi xuất hoặc Master (xuất / hủy từ cửa hàng: chỉ Master). Đã nhận: chỉ Master, khi hàng nhận còn nguyên ở nơi nhận.
       x-permission: 'transfer:ship'
       x-spec-ref: '§5.10'
       x-detail-cp: CP06

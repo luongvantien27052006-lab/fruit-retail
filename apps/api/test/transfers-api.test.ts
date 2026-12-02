@@ -131,12 +131,12 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     expect([await bal(transit, early), await bal(transit, late)]).toEqual([2000, 1000]);
 
     const [a, b] = shipped.lines as [Line, Line];
-    // dòng b lệch 100 g / 1000 g = 10% > 1% ⇒ thiếu lý do bị chặn
+    // dòng b lệch 150 g / 1000 g = 15% > 10% ⇒ thiếu lý do bị chặn
     const bad = await sm.post(`/admin/transfers/${t.id}/receive`, {
       version: shipped.version,
       lines: [
         { line_id: a.id, received_g: 1990 },
-        { line_id: b.id, received_g: 900 },
+        { line_id: b.id, received_g: 850 },
       ],
     });
     expect(err(bad)).toEqual([400, 'INVALID_REQUEST']);
@@ -152,8 +152,8 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     const got = await sm.post(`/admin/transfers/${t.id}/receive`, {
       version: shipped.version,
       lines: [
-        { line_id: a.id, received_g: 1990 }, // lệch 10 g (0,5%) — dưới ngưỡng, không cần lý do
-        { line_id: b.id, received_g: 900, variance_reason: 'Dập khi bốc xếp' },
+        { line_id: a.id, received_g: 1800 }, // lệch 200 g / 2000 g = đúng 10% — chưa VƯỢT ngưỡng, không cần lý do
+        { line_id: b.id, received_g: 850, variance_reason: 'Dập khi bốc xếp' },
       ],
     });
     expect(got.status).toBe(200);
@@ -161,19 +161,19 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     const rec = got.body as Tr;
     expect(rec.status).toBe('RECEIVED');
     expect(rec.lines.map((l) => [l.received_g, l.variance_reason])).toEqual([
-      [1990, null],
-      [900, 'Dập khi bốc xếp'],
+      [1800, null],
+      [850, 'Dập khi bốc xếp'],
     ]);
     expect([await bal(transit, early), await bal(transit, late)]).toEqual([0, 0]);
-    expect([await bal(shelf, early), await bal(shelf, late)]).toEqual([1990, 900]);
+    expect([await bal(shelf, early), await bal(shelf, late)]).toEqual([1800, 850]);
     const variance = await e.db.q(
       `SELECT qty_g::int AS g, reason_code FROM core.stock_movements
         WHERE source_id = $1 AND movement_type = 'TRANSFER_VARIANCE' ORDER BY qty_g`,
       [t.id],
     );
     expect(variance).toEqual([
-      { g: -100, reason_code: 'TRANSFER_RECEIVE' },
-      { g: -10, reason_code: 'TRANSFER_RECEIVE' },
+      { g: -200, reason_code: 'TRANSFER_RECEIVE' },
+      { g: -150, reason_code: 'TRANSFER_RECEIVE' },
     ]);
     // giá trị theo tỷ lệ: 30.000đ/kg ⇒ 2 kg xuất = 60.000đ
     const out = await e.db.q(
@@ -381,5 +381,23 @@ describe('Điều chuyển (CP06 lát 3)', () => {
       [s.id, shelf],
     );
     expect(recv).toEqual([{ v: 28500 }]); // 30.000đ/kg × 0,95 kg — giá lúc xuất, không phải giá mới
+  });
+  it('xuất từ cửa hàng chỉ Master — cửa hàng được cấp riêng quyền xuất vẫn bị chặn', async () => {
+    const sx = await e.storeManager({ grants: ['transfer:ship'] });
+    const loc = randomUUID();
+    await e.db.q(`INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'SHELF', 'KE', 'Kệ')`, [
+      loc,
+      sx.storeId,
+    ]);
+    const t = await sx.post('/admin/transfers', { from_location_id: loc, to_location_id: whLoc });
+    expect(t.status).toBe(201);
+    expect(
+      err(await sx.post(`/admin/transfers/${t.body.id as string}/start-picking`, { version: t.body.version })),
+    ).toEqual([403, 'ACTION_FORBIDDEN']);
+    expect(
+      err(
+        await sx.post(`/admin/transfers/${t.body.id as string}/cancel`, { version: t.body.version, reason: 'Thử hủy' }),
+      ),
+    ).toEqual([403, 'ACTION_FORBIDDEN']);
   });
 });

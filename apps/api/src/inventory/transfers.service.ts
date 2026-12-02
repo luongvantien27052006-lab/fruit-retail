@@ -57,9 +57,12 @@ export interface TransferListQuery {
 const MAX_LINES = 500;
 /** Phiếu đang vận chuyển quá số giờ này (hoặc quá giờ dự kiến tới) ⇒ cảnh báo quá hạn nhận (§5.10). */
 export const OVERDUE_HOURS = 24;
-/** Ngưỡng lệch khi nhận (§5.10 "1% hoặc 200 g"): vượt MỘT trong hai ⇒ bắt buộc lý do; hàng đếm lệch bất kỳ ⇒ lý do. */
-export const VARIANCE_G = 200n;
-export const VARIANCE_BP = 100n; // 1% = 100 phần vạn
+/**
+ * Ngưỡng lệch khi nhận (Tiến chốt 2026-12-02, thay "1% hoặc 200 g" của §5.10): lệch TRÊN 10% lượng xuất ⇒ bắt buộc lý do.
+ * Áp cho từng chiều có xuất (gam, số quả, số đơn vị); dưới ngưỡng vẫn ghi lệch vào sổ, chỉ không bắt giải trình.
+ */
+export const VARIANCE_BP = 1000n; // 10% = 1.000 phần vạn
+const overPct = (diff: bigint, shipped: bigint) => (diff < 0n ? -diff : diff) * 10_000n > shipped * VARIANCE_BP;
 
 const READ = ['transfer:create', 'transfer:ship', 'transfer:receive'] as const;
 const LOC = {
@@ -267,8 +270,7 @@ export class TransfersService {
     }
     if (b.shipped_g !== undefined || b.shipped_units !== undefined) {
       if (r.status !== 'PICKING') throw invalid('Chỉ ghi lượng xuất khi phiếu đang soạn', { field: 'shipped_g' });
-      if (!(await this.has('transfer:ship', r.fromLocation)))
-        throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền soạn / xuất hàng ở nơi xuất');
+      await this.requireShip(r);
       const d = dims(t, b.shipped_g ?? l.shippedG, b.shipped_units ?? l.shippedUnits);
       data.shippedG = d.g;
       data.shippedUnits = d.u;
@@ -427,10 +429,7 @@ export class TransfersService {
       const d = dims(l.sku.saleUnitType, x.received_g ?? 0, x.received_units ?? 0);
       const dg = sg - d.g;
       const du = su - d.u;
-      const over =
-        d.primary === 'u'
-          ? du !== 0
-          : (dg < 0n ? -dg : dg) > VARIANCE_G || (dg < 0n ? -dg : dg) * 10_000n > sg * VARIANCE_BP || du !== 0;
+      const over = overPct(dg, sg) || overPct(BigInt(du), BigInt(su));
       const reason = x.variance_reason?.trim() || null;
       if (over && !reason)
         throw invalid(`Dòng ${l.lineNo} (lô ${l.batch.code}) lệch vượt ngưỡng — bắt buộc ghi lý do`, {
@@ -723,7 +722,10 @@ export class TransfersService {
     };
   }
 
+  /** soạn / xuất / hủy trước khi nhận: quyền xuất ở nơi xuất; xuất TỪ cửa hàng chỉ Master (Tiến chốt 2026-12-02) */
   private async requireShip(r: { fromLocation: Loc }) {
+    if (r.fromLocation.storeId && !this.isMaster())
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được xuất hàng từ cửa hàng');
     if (!(await this.has('transfer:ship', r.fromLocation)))
       throw new AppError('ACTION_FORBIDDEN', 'Bạn không có quyền soạn / xuất / hủy ở nơi xuất');
   }

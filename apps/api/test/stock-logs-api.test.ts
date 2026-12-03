@@ -55,9 +55,9 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     );
     return id;
   }
-  async function stock(skuId: string, g: number, perKg: number | null) {
+  async function stock(skuId: string, g: number, perKg: number | null, sup = supplier) {
     const r = await e.master.post('/admin/receipts', {
-      supplier_id: supplier,
+      supplier_id: sup,
       location_id: shelf,
       lines: [{ sku_id: skuId, containers: 0, gross_g: g, ...(perKg != null ? { invoice_price_per_kg: perKg } : {}) }],
     });
@@ -437,6 +437,73 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     const pend = await mk('SUPPLIER_DEFECT');
     const sub = ok(await sm.post(`/admin/spoilages/${pend.id}/submit`, { version: pend.version }));
     expect(err(await conv(e.master, sub))).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    await ledgerOk();
+  });
+
+  it('lát 7b: nhiều nhà cung cấp ⇒ 400; ảnh dòng cũng chuyển lên phiếu trả; ảnh không thuộc phiếu trả ⇒ 404', async () => {
+    const plum = await sku('Mận');
+    const b1 = await stock(plum, 2000, 20000);
+    const other = randomUUID();
+    await e.db.q(`INSERT INTO core.suppliers (id, code, name, type) VALUES ($1, $2, 'Vườn khác', 'FARM')`, [
+      other,
+      `N${e.hex()}`,
+    ]);
+    const b2 = await stock(plum, 2000, 20000, other);
+    const conv = (s: Log) => e.master.post(`/admin/spoilages/${s.id}/to-supplier-return`, { version: s.version });
+    const mixed = ok(
+      await sm.post('/admin/spoilages', {
+        location_id: shelf,
+        reason_code: 'SUPPLIER_DEFECT',
+        lines: [
+          { batch_id: b1, qty_g: 100 },
+          { batch_id: b2, qty_g: 100 },
+        ],
+      }),
+      201,
+    );
+    expect(err(await conv(mixed))).toEqual([400, 'INVALID_REQUEST']);
+    expect((await sm.get(`/admin/spoilages/${mixed.id}`)).status).toBe(200); // không đổi gì
+
+    // một nhà cung cấp, ảnh cả phiếu + ảnh dòng
+    let s = ok(
+      await sm.post('/admin/spoilages', {
+        location_id: shelf,
+        reason_code: 'SUPPLIER_DEFECT',
+        lines: [{ batch_id: b2, qty_g: 250 }],
+      }),
+      201,
+    );
+    const head = await photo(sm.userId);
+    const line = await photo(sm.userId);
+    s = ok(await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: head }));
+    s = ok(
+      await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: line, line_id: s.lines[0]?.id }),
+    );
+    const r = await conv(s);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const ret = (r.body as { spoilage_id: string; supplier_return: { id: string; supplier: { id: string } } })
+      .supplier_return;
+    expect((r.body as { spoilage_id: string }).spoilage_id).toBe(s.id);
+    expect(schemaErrors('SupplierReturn', ret)).toEqual([]);
+    expect(ret.supplier.id).toBe(other);
+    const links = await e.db.q(
+      `SELECT file_id, owner_type, owner_id, role FROM core.file_links WHERE file_id = ANY($1::uuid[]) ORDER BY file_id`,
+      [[head, line]],
+    );
+    expect(links).toEqual(
+      [head, line].sort().map((f) => ({ file_id: f, owner_type: 'supplier_return', owner_id: ret.id, role: 'GOODS' })),
+    );
+    const det = (await e.master.get(`/admin/supplier-returns/${ret.id}`)).body as {
+      photos: { file_id: string; line_id: string | null }[];
+    };
+    expect(det.photos.map((x) => [x.file_id, x.line_id]).sort()).toEqual([head, line].sort().map((f) => [f, null]));
+    // ảnh thật nhưng gắn phiếu khác (phiếu hủy còn lại) ⇒ 404 dù đúng id phiếu trả
+    const foreign = await photo(sm.userId);
+    ok(await sm.post(`/admin/spoilages/${mixed.id}/photos`, { version: mixed.version, file_id: foreign }));
+    expect(err(await e.master.get(`/admin/supplier-returns/${ret.id}/photos/${foreign}/download-url`))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
     await ledgerOk();
   });
 

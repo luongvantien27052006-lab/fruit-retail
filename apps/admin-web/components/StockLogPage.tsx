@@ -153,8 +153,12 @@ export function StockLogPage({ kind }: { kind: StockLogKind }) {
                       onClick={() =>
                         void a.load(async () => {
                           const my = ++openSeq.current; // bấm "Mở" liên tiếp ⇒ chỉ lấy phiếu bấm sau cùng
-                          const d = await bff<StockLog>(`${kind.base}/${x.id}`);
-                          if (my === openSeq.current) setOpen(d);
+                          // lỗi của lần mở đã bị thay (bấm phiếu khác / đóng) ⇒ bỏ, không báo nhầm phiếu
+                          const d = await bff<StockLog>(`${kind.base}/${x.id}`).catch((err: unknown) => {
+                            if (my === openSeq.current) throw err;
+                            return null;
+                          });
+                          if (d && my === openSeq.current) setOpen(d);
                         })
                       }
                     >
@@ -191,7 +195,10 @@ export function StockLogPage({ kind }: { kind: StockLogKind }) {
             setOpen(null);
             a.setNotice(msg ?? `Đã xóa ${kind.noun} tạm`);
           }}
-          onClose={() => setOpen(null)}
+          onClose={() => {
+            openSeq.current++; // yêu cầu mở còn treo không mở lại khung vừa đóng
+            setOpen(null);
+          }}
         />
       )}
     </>

@@ -161,8 +161,12 @@ export default function StocktakesPage() {
                       onClick={() =>
                         void a.load(async () => {
                           const my = ++openSeq.current; // bấm "Mở" liên tiếp ⇒ chỉ lấy phiếu bấm sau cùng
-                          const d = await bff<Stocktake>(`${base}/${x.id}`);
-                          if (my === openSeq.current) setOpen(d);
+                          // lỗi của lần mở đã bị thay (bấm phiếu khác / đóng) ⇒ bỏ, không báo nhầm phiếu
+                          const d = await bff<Stocktake>(`${base}/${x.id}`).catch((err: unknown) => {
+                            if (my === openSeq.current) throw err;
+                            return null;
+                          });
+                          if (d && my === openSeq.current) setOpen(d);
                         })
                       }
                     >
@@ -198,7 +202,10 @@ export default function StocktakesPage() {
             setOpen(null);
             a.setNotice('Đã xóa phiếu kiểm tạm');
           }}
-          onClose={() => setOpen(null)}
+          onClose={() => {
+            openSeq.current++; // yêu cầu mở còn treo không mở lại khung vừa đóng
+            setOpen(null);
+          }}
         />
       )}
     </>

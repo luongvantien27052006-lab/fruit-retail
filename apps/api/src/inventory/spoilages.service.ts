@@ -73,7 +73,7 @@ export class SpoilagesService extends StockLogsBase {
     if (!r.lines.length) throw invalid('Phiếu chưa có dòng');
     const batches = await this.tx.inventoryBatch.findMany({
       where: { id: { in: r.lines.map((l) => l.batchId) } },
-      select: { code: true, supplierId: true },
+      select: { supplierId: true },
     });
     const suppliers = new Set(batches.map((b) => b.supplierId));
     if (suppliers.has(null))

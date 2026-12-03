@@ -165,8 +165,14 @@ export default function SupplierReturnsPage() {
                         void a.load(async () => {
                           // chi tiết có ảnh hàng lỗi (danh sách không kèm) — chỉ lấy phiếu bấm sau cùng
                           const my = ++openSeq.current;
-                          const d = await bff<SupplierReturn>(`/api/admin/supplier-returns/${x.id}`);
-                          if (my === openSeq.current) setOpen(d);
+                          // lỗi của lần mở đã bị thay (bấm phiếu khác / đóng) ⇒ bỏ, không báo nhầm phiếu
+                          const d = await bff<SupplierReturn>(`/api/admin/supplier-returns/${x.id}`).catch(
+                            (err: unknown) => {
+                              if (my === openSeq.current) throw err;
+                              return null;
+                            },
+                          );
+                          if (d && my === openSeq.current) setOpen(d);
                         })
                       }
                     >
@@ -202,7 +208,10 @@ export default function SupplierReturnsPage() {
             setOpen(null);
             a.setNotice('Đã xóa phiếu trả tạm');
           }}
-          onClose={() => setOpen(null)}
+          onClose={() => {
+            openSeq.current++; // yêu cầu mở còn treo không mở lại khung vừa đóng
+            setOpen(null);
+          }}
         />
       )}
     </>

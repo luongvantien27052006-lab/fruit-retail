@@ -5022,7 +5022,7 @@ paths:
       tags: [inventory]
       summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu trả (ảnh hàng lỗi chuyển từ phiếu hủy)'
       description: >-
-        Người xem được phiếu trả (receipt:read ở vị trí) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+        Người xem được phiếu trả (receipt:read ở vị trí) xem được ảnh gắn trên phiếu (mọi ảnh của phiếu hủy — kể cả ảnh dòng — chuyển lên đầu phiếu trả), kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404; file chưa sẵn sàng ⇒ 409. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
       x-permission: 'receipt:read'
       x-spec-ref: '§21.3.5'
       x-detail-cp: CP06
@@ -5043,6 +5043,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -6031,7 +6033,7 @@ paths:
       tags: [inventory]
       summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu điều chuyển'
       description: >-
-        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên phiếu (mọi ảnh của phiếu hủy — kể cả ảnh dòng — chuyển lên đầu phiếu trả), kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404; file chưa sẵn sàng ⇒ 409. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
       x-permission: 'transfer:create'
       x-spec-ref: '§5.10'
       x-detail-cp: CP06
@@ -6052,6 +6054,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -6620,7 +6624,7 @@ paths:
       tags: [inventory]
       summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu dùng nội bộ'
       description: >-
-        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên phiếu (mọi ảnh của phiếu hủy — kể cả ảnh dòng — chuyển lên đầu phiếu trả), kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404; file chưa sẵn sàng ⇒ 409. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
       x-permission: 'internal_use:create'
       x-spec-ref: '§21.3.4'
       x-detail-cp: CP06
@@ -6641,6 +6645,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7304,7 +7310,7 @@ paths:
       tags: [inventory]
       summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu hủy'
       description: >-
-        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên phiếu (mọi ảnh của phiếu hủy — kể cả ảnh dòng — chuyển lên đầu phiếu trả), kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404; file chưa sẵn sàng ⇒ 409. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
       x-permission: 'spoilage:create'
       x-spec-ref: '§5.9'
       x-detail-cp: CP06
@@ -7325,6 +7331,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':

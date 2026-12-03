@@ -311,14 +311,22 @@ export abstract class StockLogsBase {
     return this.bump(id, `${this.kind.resource}.line_remove`, { line: lineId });
   }
 
-  /** xóa phiếu tạm: người tạo hoặc người duyệt ở vị trí; phiếu hủy sinh từ kiểm kê chỉ xóa qua phiếu kiểm */
+  /**
+   * xóa phiếu tạm: người tạo hoặc người duyệt ở vị trí. Phiếu hủy sinh từ kiểm kê: khi phiếu kiểm còn mở chỉ xóa qua phiếu
+   * kiểm; phiếu kiểm đã bị Master hủy mà phiếu hủy còn kẹt ở phiếu tạm (duyệt không được vì vượt tồn) ⇒ xóa được ở đây (CP06
+   * lát 7 — trước đó không có đường gỡ). Phiếu kiểm đã HOÀN THÀNH thì không: số đếm đã trừ phần hủy, xóa sẽ làm sổ thừa hàng
+   * — phải gửi / duyệt phiếu hủy.
+   */
   async remove(id: string) {
-    const r = await this.lockEditable(id, undefined, false, false);
+    const r = await this.lockEditable(id, undefined, false, false, true);
     if (r.createdBy !== this.principal().userId && !(await this.canApproveAt(r.location)))
       throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo hoặc người duyệt được xóa phiếu tạm');
     await this.unlinkAll(r);
     await this.deleteHeader(id);
-    await this.audit(`${this.kind.resource}.delete`, r, { items: this.auditLines(r) });
+    await this.audit(`${this.kind.resource}.delete`, r, {
+      items: this.auditLines(r),
+      stocktake: r.stocktake?.code ?? null,
+    });
     return { id, deleted: true };
   }
 
@@ -714,12 +722,18 @@ export abstract class StockLogsBase {
    * Phiếu tạm sửa được — CHỈ người tạo sửa nội dung / ảnh và gửi (người duyệt chỉ trả về / duyệt / xóa): người duyệt sửa
    * phiếu của người khác rồi tự gửi, tự duyệt sẽ vô hiệu "người tạo ≠ người duyệt" (review bảo mật lát 5).
    */
-  private async lockEditable(id: string, version: number | undefined, photosOnly = false, creatorOnly = true) {
+  private async lockEditable(
+    id: string,
+    version: number | undefined,
+    photosOnly = false,
+    creatorOnly = true,
+    cancelledStocktakeOk = false,
+  ) {
     const r = await this.lockAny(id);
     if (r.status !== 'DRAFT')
       throw new AppError('INVALID_STATE_TRANSITION', 'Phiếu không còn là phiếu tạm', { status: r.status });
     if (version !== undefined && r.version !== version) throw versionConflict(r.version);
-    if (r.stocktake && !photosOnly)
+    if (r.stocktake && !photosOnly && !(cancelledStocktakeOk && r.stocktake.status === 'CANCELLED'))
       throw new AppError(
         'INVALID_STATE_TRANSITION',
         `Phiếu hủy sinh từ phiếu kiểm ${r.stocktake.code} — sửa / xóa lượng hủy trên phiếu kiểm`,

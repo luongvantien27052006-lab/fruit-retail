@@ -296,6 +296,55 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     expect(await pending()).not.toContain(sp.code);
   });
 
+  it('phiếu hủy sinh từ kiểm kê: phiếu kiểm hoàn thành ⇒ không xóa (sổ sẽ thừa); Master hủy phiếu kiểm ⇒ xóa được, có nhật ký', async () => {
+    const kiwi = await sku('Kiwi');
+    const b = await stock(kiwi, 3000, 20000);
+    let st = (await sm.post('/admin/stocktakes', { location_id: shelf, sku_ids: [kiwi] })).body as {
+      id: string;
+      version: number;
+      lines: { id: string }[];
+      spoilages: { id: string }[];
+    };
+    st = (
+      await sm.post(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}/spoil`, {
+        version: st.version,
+        qty_g: 300,
+        reason_code: 'DAMAGED_TRANSPORT',
+      })
+    ).body as typeof st;
+    const spId = st.spoilages[0]?.id as string;
+    st = (
+      await sm.patch(`/admin/stocktakes/${st.id}/lines/${st.lines[0]?.id}`, { version: st.version, counted_g: 2700 })
+    ).body as typeof st;
+    expect((await sm.post(`/admin/stocktakes/${st.id}/submit`, { version: st.version })).body.status).toBe('COMPLETED');
+    const sp = ok(await sm.get(`/admin/spoilages/${spId}`));
+    expect(
+      err(await sm.patch(`/admin/spoilages/${spId}/lines/${sp.lines[0]?.id}`, { version: sp.version, qty_g: 100 })),
+    ).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    expect(err(await sm.delete(`/admin/spoilages/${spId}`))).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    const done = await e.master.get(`/admin/stocktakes/${st.id}`);
+    expect(
+      (
+        await e.master.post(`/admin/stocktakes/${st.id}/cancel`, {
+          version: done.body.version,
+          reason: 'Kiểm sai vị trí',
+        })
+      ).body.status,
+    ).toBe('CANCELLED');
+    expect(
+      err(await sm.patch(`/admin/spoilages/${spId}/lines/${sp.lines[0]?.id}`, { version: sp.version, qty_g: 100 })),
+    ).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    expect((await sm.delete(`/admin/spoilages/${spId}`)).status).toBe(200);
+    expect((await sm.get(`/admin/spoilages/${spId}`)).status).toBe(404);
+    const audit = await e.db.q(
+      `SELECT after->>'stocktake' AS st FROM audit.logs WHERE action = 'spoilage.delete' AND resource_id = $1`,
+      [spId],
+    );
+    expect(audit[0]?.['st']).toMatch(/^KK/);
+    expect(await bal(b)).toBe(3000);
+    await ledgerOk();
+  });
+
   /** phiếu hủy đã gắn ảnh của người tạo, chưa gửi */
   async function draft(c: Client & { userId: string }, b: string, g: number) {
     const s = ok(

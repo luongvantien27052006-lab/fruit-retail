@@ -5,9 +5,22 @@ import type { Location, Store, Warehouse } from '../lib/client/types';
 
 /**
  * Chọn vị trí nhận / trả: trước chọn kho tổng hoặc cửa hàng, sau chọn vị trí trong đó (bỏ vị trí "đang vận chuyển").
- * Trả id vị trí qua `onChange`; ô ẩn `name` mang giá trị để form đọc được.
+ * Trả id vị trí qua `onChange`; ô ẩn `name` mang giá trị để form đọc được. `optional`: dùng làm bộ lọc (để trống được);
+ * `withTransit`: hiện cả vị trí "đang vận chuyển" (xem tồn trên đường). `label`: chữ đặt trước nhãn (ví dụ "Nơi xuất").
  */
-export function LocationPicker({ name, onChange }: { name: string; onChange?: (id: string) => void }) {
+export function LocationPicker({
+  name,
+  onChange,
+  optional = false,
+  withTransit = false,
+  label = '',
+}: {
+  name: string;
+  onChange?: (id: string) => void;
+  optional?: boolean;
+  withTransit?: boolean;
+  label?: string;
+}) {
   const [owners, setOwners] = useState<{ key: string; label: string }[]>([]);
   const [owner, setOwner] = useState('');
   const [locs, setLocs] = useState<Location[]>([]);
@@ -43,19 +56,19 @@ export function LocationPicker({ name, onChange }: { name: string; onChange?: (i
       return;
     }
     bff<{ items: Location[] }>(`/api/admin/locations?${owner}`)
-      .then((r) => live && setLocs(r.items.filter((x) => x.type !== 'IN_TRANSIT')))
+      .then((r) => live && setLocs(r.items.filter((x) => withTransit || x.type !== 'IN_TRANSIT')))
       .catch(() => live && setLocs([]));
     return () => {
       live = false;
     };
-  }, [owner]);
+  }, [owner, withTransit]);
 
   return (
     <>
       <label>
-        Kho / cửa hàng
-        <select value={owner} onChange={(e) => setOwner(e.target.value)} required>
-          <option value="">— chọn —</option>
+        {label ? `${label}: kho / cửa hàng` : 'Kho / cửa hàng'}
+        <select value={owner} onChange={(e) => setOwner(e.target.value)} required={!optional}>
+          <option value="">{optional ? '— tất cả —' : '— chọn —'}</option>
           {owners.map((o) => (
             <option key={o.key} value={o.key}>
               {o.label}
@@ -64,17 +77,17 @@ export function LocationPicker({ name, onChange }: { name: string; onChange?: (i
         </select>
       </label>
       <label>
-        Vị trí
+        {label ? `${label}: vị trí` : 'Vị trí'}
         <select
           name={name}
           value={loc}
-          required
+          required={!optional}
           onChange={(e) => {
             setLoc(e.target.value);
             onChange?.(e.target.value);
           }}
         >
-          <option value="">— chọn —</option>
+          <option value="">{optional ? '— tất cả —' : '— chọn —'}</option>
           {locs.map((l) => (
             <option key={l.id} value={l.id}>
               {l.code} — {l.name}

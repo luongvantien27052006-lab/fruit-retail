@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../inventory/spoilages.dart';
+import '../inventory/stocktakes.dart';
 import '../inventory/transfers.dart';
 import '../receiving/receiving.dart';
 
@@ -393,11 +394,11 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 16),
               Text(
                 c.session?.warehouseId != null
-                    ? 'Máy đặt ở kho tổng: nhận hàng, điều chuyển, hủy hàng hỏng.'
+                    ? 'Máy đặt ở kho tổng: nhận hàng, điều chuyển, hủy hàng hỏng, kiểm kê.'
                     : switch (c.identity?.mode) {
                         StaffMode.counter => 'Màn bán hàng sẽ có ở bản sau.',
                         StaffMode.tablet =>
-                          'Điều chuyển, hủy hàng hỏng; soạn đơn sẽ có ở bản sau.',
+                          'Điều chuyển, hủy hàng hỏng, kiểm kê; soạn đơn sẽ có ở bản sau.',
                         StaffMode.shipper =>
                           'Danh sách giao hàng sẽ có ở bản sau.',
                         null => '',
@@ -440,6 +441,17 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   icon: const Icon(Icons.delete_sweep_outlined),
                   label: const Text('Hủy hàng hỏng'),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  key: const Key('open_stocktakes'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => StocktakesScreen(c: c),
+                    ),
+                  ),
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: const Text('Kiểm kê'),
                 ),
               ],
               const SizedBox(height: 16),

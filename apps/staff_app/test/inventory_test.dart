@@ -126,6 +126,70 @@ class FakeInventory {
     };
   }
 
+  final stocktakes = <String, Map<String, dynamic>>{};
+  int stSeq = 0;
+
+  Map<String, dynamic> newStocktake(
+    String id,
+    String code, {
+    String by = 'u1',
+  }) {
+    Map<String, dynamic> l(
+      String lid,
+      String name,
+      String type,
+      String batch,
+    ) => {
+      'id': lid,
+      'sku': {
+        'id': 'k-$lid',
+        'sku_code': 'S',
+        'name': name,
+        'sale_unit_type': type,
+      },
+      'batch': {'id': 'b-$lid', 'code': batch, 'expiry_date': '2026-12-15'},
+      'book_g': null,
+      'book_units': null,
+      'counted_g': null,
+      'counted_units': null,
+      'spoiled_g': 0,
+      'spoiled_units': 0,
+      'variance_g': null,
+      'variance_units': null,
+      'within_norm': null,
+      'explanation': null,
+      'counted_at': null,
+    };
+    return {
+      'id': id,
+      'code': code,
+      'status': 'DRAFT',
+      'version': 0,
+      'location': shelf,
+      'blind': true,
+      'can_see_book': false,
+      'created_by': {'id': by, 'name': 'Nhân viên'},
+      'lines': [
+        l('c1', 'Xoài cát', 'WEIGHT', 'B-XOAI'),
+        l('c2', 'Bưởi da xanh', 'PIECE_BY_WEIGHT', 'B-BUOI'),
+        l('c3', 'Táo hộp', 'PIECE_FIXED', 'B-TAO'),
+      ],
+    };
+  }
+
+  Map<String, dynamic> wireSt(Map<String, dynamic> s) {
+    final ls = (s['lines'] as List).cast<Map<String, dynamic>>();
+    return {
+      ...s,
+      'summary': {
+        'all': ls.length,
+        'matched': null,
+        'variance': null,
+        'uncounted': ls.where((l) => l['counted_at'] == null).length,
+      },
+    };
+  }
+
   Map<String, dynamic> wireSp(Map<String, dynamic> s) => {
     ...s,
     'line_count': (s['lines'] as List).length,
@@ -231,6 +295,63 @@ class FakeInventory {
       }
       t['version'] = v! + 1;
       return ok(t);
+    }
+
+    // ───── kiểm kê
+    if (m == 'GET' && p == '/v1/admin/stocktakes') {
+      return ok({
+        'items': stocktakes.values
+            .where((x) => x['status'] == req.url.queryParameters['status'])
+            .map((x) {
+              final w = wireSt(x)..remove('lines');
+              return w;
+            })
+            .toList(),
+        'next_after': null,
+      });
+    }
+    if (m == 'POST' && p == '/v1/admin/stocktakes') {
+      final id = 'st${++stSeq}';
+      stocktakes[id] = newStocktake(id, 'KK-$stSeq')
+        ..['blind'] = body!['blind'];
+      return ok(wireSt(stocktakes[id]!), 201);
+    }
+    final km = RegExp(r'^/v1/admin/stocktakes/(st\d+)(/.*)?$').firstMatch(p);
+    if (km != null) {
+      final x = stocktakes[km.group(1)]!;
+      final rest = km.group(2) ?? '';
+      if (m == 'GET') return ok(wireSt(x));
+      if (m == 'DELETE' && rest.isEmpty) {
+        stocktakes.remove(km.group(1));
+        return http.Response('', 204);
+      }
+      final v =
+          (body?['version'] as num?)?.toInt() ??
+          int.tryParse(req.url.queryParameters['version'] ?? '');
+      if (v != x['version']) {
+        return err(409, 'VERSION_CONFLICT', 'Phiếu vừa được người khác sửa');
+      }
+      final ls = (x['lines'] as List).cast<Map<String, dynamic>>();
+      if (m == 'PATCH' && rest.startsWith('/lines/')) {
+        final l = ls.firstWhere((y) => y['id'] == rest.split('/').last);
+        if (body!.containsKey('counted_g') ||
+            body.containsKey('counted_units')) {
+          l['counted_g'] = body['counted_g'] ?? 0;
+          l['counted_units'] = body['counted_units'] ?? 0;
+          l['counted_at'] = '2026-12-03T10:00:00Z';
+        }
+        if (body.containsKey('explanation')) {
+          l['explanation'] = body['explanation'];
+        }
+      } else if (m == 'DELETE' && rest.startsWith('/lines/')) {
+        ls.removeWhere((y) => y['id'] == rest.split('/').last);
+      } else if (rest == '/submit') {
+        x['status'] = 'PENDING_APPROVAL';
+      } else {
+        return null;
+      }
+      x['version'] = v! + 1;
+      return ok(wireSt(x));
     }
 
     // ───── hủy hàng
@@ -676,6 +797,92 @@ void main() {
       await tap(t, const Key('sp_remove_yes'));
       expect(inv.spoilages, isEmpty);
       expect(find.text('Không có phiếu tạm'), findsOneWidget);
+      await done(t, c);
+    },
+  );
+
+  testWidgets(
+    'kiểm kê: đếm mù không thấy tồn sổ; ô theo kiểu bán; cân theo quả phải ghi cả số quả; còn lô chưa đếm ⇒ chặn gửi; bỏ lô ⇒ gửi',
+    (t) async {
+      inv.stocktakes['st9'] = inv.newStocktake('st9', 'KK-9');
+      final c = await home(t);
+      await tap(t, const Key('open_stocktakes'));
+      expect(find.textContaining('Đã đếm 0 / 3 lô · đếm mù'), findsOneWidget);
+      await tap(t, const Key('st_item_KK-9'));
+      expect(find.text('Phiếu KK-9 — Phiếu tạm'), findsOneWidget);
+      expect(find.textContaining('Tồn sổ'), findsNothing);
+      // xoài (cân): chỉ ô gam; táo hộp (đếm): chỉ ô số; bưởi (cân theo quả): cả hai
+      expect(find.byKey(const Key('st_u_1')), findsNothing);
+      expect(find.byKey(const Key('st_g_3')), findsNothing);
+      expect(find.byKey(const Key('st_g_2')), findsOneWidget);
+      expect(find.byKey(const Key('st_u_2')), findsOneWidget);
+
+      await tap(t, const Key('st_save_1'));
+      expect(find.text('Ghi số cân được (gam) của dòng 1'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('st_g_1')), '1.250');
+      await tap(t, const Key('st_save_1'));
+      expect(find.text('Đã ghi dòng 1'), findsOneWidget);
+      expect(inv.bodies['PATCH /v1/admin/stocktakes/st9/lines/c1'], {
+        'version': 0,
+        'counted_g': 1250,
+      });
+      expect(find.textContaining('Đã đếm 1,25 kg'), findsOneWidget);
+      // ô đã dọn sau khi ghi
+      expect(
+        t.widget<TextField>(find.byKey(const Key('st_g_1'))).controller!.text,
+        isEmpty,
+      );
+
+      await t.enterText(find.byKey(const Key('st_g_2')), '5900');
+      await tap(t, const Key('st_save_2'));
+      expect(find.text('Ghi cả số quả đếm được của dòng 2'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('st_u_2')), '4');
+      await t.enterText(find.byKey(const Key('st_note_2')), 'Một quả dập');
+      await tap(t, const Key('st_save_2'));
+      expect(inv.bodies['PATCH /v1/admin/stocktakes/st9/lines/c2'], {
+        'version': 1,
+        'counted_g': 5900,
+        'counted_units': 4,
+        'explanation': 'Một quả dập',
+      });
+      expect(find.text('Đã đếm 2 / 3 lô'), findsOneWidget);
+
+      await tap(t, const Key('st_submit'));
+      expect(find.textContaining('Còn 1 lô chưa đếm'), findsOneWidget);
+      expect(find.byKey(const Key('st_submit_yes')), findsNothing);
+      await tap(t, const Key('st_drop_3'));
+      expect(find.text('Đã bỏ dòng 3 khỏi phiếu'), findsOneWidget);
+      await tap(t, const Key('st_submit'));
+      await tap(t, const Key('st_submit_yes'));
+      expect(find.text('Phiếu KK-9 — Chờ duyệt'), findsOneWidget);
+      expect(find.byKey(const Key('st_g_1')), findsNothing);
+      await done(t, c);
+    },
+  );
+
+  testWidgets(
+    'kiểm kê: tạo phiếu mới (đếm mù mặc định) ⇒ mở; phiếu của người khác chỉ xem; xóa phiếu',
+    (t) async {
+      inv.stocktakes['st8'] = inv.newStocktake('st8', 'KK-8', by: 'u9');
+      final c = await home(t);
+      await tap(t, const Key('open_stocktakes'));
+      await tap(t, const Key('st_item_KK-8'));
+      expect(find.byKey(const Key('st_readonly')), findsOneWidget);
+      expect(find.byKey(const Key('st_g_1')), findsNothing);
+      expect(find.byKey(const Key('st_submit')), findsNothing);
+      await t.pageBack();
+      await t.pumpAndSettle();
+
+      await tap(t, const Key('st_create'));
+      expect(inv.bodies['POST /v1/admin/stocktakes'], {
+        'location_id': 's1',
+        'blind': true,
+      });
+      expect(find.text('Phiếu KK-1 — Phiếu tạm'), findsOneWidget);
+      await tap(t, const Key('st_remove'));
+      await tap(t, const Key('st_remove_yes'));
+      expect(inv.stocktakes.containsKey('st1'), isFalse);
+      expect(find.byKey(const Key('st_item_KK-8')), findsOneWidget);
       await done(t, c);
     },
   );

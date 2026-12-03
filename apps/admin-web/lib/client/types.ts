@@ -360,6 +360,8 @@ export interface LandedCostType {
   refundable_on_return: boolean;
 }
 export interface SupplierReturn {
+  /** ảnh hàng lỗi (chỉ ở chi tiết — chuyển từ phiếu hủy, CP06 lát 7b) */
+  photos?: { file_id: string; line_id: string | null; captured_at: string | null }[];
   id: string;
   code: string;
   status: DocumentStatus;

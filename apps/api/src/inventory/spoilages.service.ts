@@ -5,7 +5,9 @@ import { escapeLike } from '../catalog/catalog-rules';
 import { ApprovalLimitsService } from '../common/approval-limits.service';
 import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import type { RequestStore } from '../common/request-context';
+import { AppError } from '../common/errors';
 import { ScopeService } from '../common/scope.service';
+import { SupplierReturnsService } from '../purchasing/supplier-returns.service';
 import type { Prisma } from '../generated/prisma/client';
 import {
   type HeaderPatch,
@@ -51,8 +53,54 @@ export class SpoilagesService extends StockLogsBase {
     scope: ScopeService,
     limits: ApprovalLimitsService,
     cls: ClsService<RequestStore>,
+    private readonly returns: SupplierReturnsService,
   ) {
     super(txHost, ao, scope, limits, cls);
+  }
+
+  /**
+   * Phiếu hủy tạm lý do "lỗi từ nhà cung cấp" ⇒ phiếu trả nhà cung cấp tạm (§5.9 — CP06 lát 7b): hàng lỗi trả lại nhà
+   * cung cấp thay vì hủy. Phiếu tạm chưa trừ tồn ⇒ lập phiếu trả cùng vị trí, cùng lô / lượng (chi phí nhập hoàn lại gợi ý
+   * theo tỷ lệ như lập tay), chuyển ảnh sang phiếu trả, xóa phiếu hủy tạm. Mọi lô phải của MỘT nhà cung cấp. Quyền: như xóa
+   * phiếu hủy tạm + quyền lập phiếu trả ở vị trí (dịch vụ phiếu trả kiểm). Phiếu chờ duyệt ⇒ người duyệt trả về trước.
+   */
+  async toSupplierReturn(id: string, version: number) {
+    const r = await this.takeDraft(id, version);
+    if (r.reason !== 'SUPPLIER_DEFECT')
+      throw invalid('Chỉ phiếu hủy lý do "Lỗi từ nhà cung cấp" mới chuyển thành phiếu trả', { field: 'reason' });
+    if (!(await this.scope.hasLocation('receipt:create', r.location)))
+      throw new AppError('ACTION_FORBIDDEN', 'Cần quyền lập phiếu trả nhà cung cấp ở vị trí này');
+    if (!r.lines.length) throw invalid('Phiếu chưa có dòng');
+    const batches = await this.tx.inventoryBatch.findMany({
+      where: { id: { in: r.lines.map((l) => l.batchId) } },
+      select: { code: true, supplierId: true },
+    });
+    const suppliers = new Set(batches.map((b) => b.supplierId));
+    if (suppliers.has(null))
+      throw invalid('Có lô không ghi nhà cung cấp — không chuyển thành phiếu trả được', { field: 'lines' });
+    if (suppliers.size !== 1)
+      throw invalid('Các lô thuộc nhiều nhà cung cấp — tách phiếu hủy theo nhà cung cấp trước', { field: 'lines' });
+    const note = r.note?.trim();
+    const reason = `Hàng lỗi từ phiếu hủy ${r.code}${note ? `: ${note}` : ''}`.slice(0, 500);
+    const ret = await this.returns.create({
+      supplier_id: [...suppliers][0] as string,
+      location_id: r.location.id,
+      reason,
+      lines: r.lines.map((l) => ({
+        batch_id: l.batchId,
+        ...(l.qtyG > 0n ? { qty_g: Number(l.qtyG) } : {}),
+        ...(l.qtyUnits > 0 ? { qty_units: l.qtyUnits } : {}),
+      })),
+    });
+    await this.dropDraftMovingPhotos(
+      r,
+      { ownerType: 'supplier_return', ownerId: ret.id },
+      'spoilage.to_supplier_return',
+      {
+        supplier_return: ret.code,
+      },
+    );
+    return { spoilage_id: r.id, supplier_return: ret };
   }
 
   protected async loadRow(id: string) {

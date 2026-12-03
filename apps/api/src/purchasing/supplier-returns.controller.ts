@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { MasterOnly, RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { optText, text, uuid } from '../org/org-fields';
+import { ObjectStorage } from '../infra/object-storage.service';
 import { SupplierReturnsService } from './supplier-returns.service';
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
@@ -47,7 +48,17 @@ const VersionQuery = z.object({ version: z.coerce.number().int().min(0).max(2_00
 /** /v1/admin/supplier-returns — trả hàng nhà cung cấp (CP05 lát 4, §21.3.2, §21.3.5). Hủy: chỉ Master (như phiếu nhận). */
 @Controller('admin/supplier-returns')
 export class SupplierReturnsController {
-  constructor(private readonly returns: SupplierReturnsService) {}
+  constructor(
+    private readonly returns: SupplierReturnsService,
+    private readonly storage: ObjectStorage,
+  ) {}
+
+  /** tải ảnh gắn trên phiếu trả (ảnh hàng lỗi chuyển từ phiếu hủy — CP06 lát 7b) */
+  @RequirePermission('receipt:read')
+  @Get(':id/photos/:file_id/download-url')
+  photoUrl(@Param('id', new ZodPipe(uuid)) id: string, @Param('file_id', new ZodPipe(uuid)) fileId: string) {
+    return this.returns.photoUrl(id, fileId, this.storage);
+  }
 
   @RequirePermission('receipt:read')
   @Get()

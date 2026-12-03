@@ -5003,6 +5003,50 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/supplier-returns/{id}/photos/{file_id}/download-url:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminSupplierReturnsIdPhotosFileIdDownloadUrl
+      tags: [inventory]
+      summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu trả (ảnh hàng lỗi chuyển từ phiếu hủy)'
+      description: >-
+        Người xem được phiếu trả (receipt:read ở vị trí) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+      x-permission: 'receipt:read'
+      x-spec-ref: '§21.3.5'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDownloadUrlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/supplier-returns/{id}:
     parameters:
       - name: id
@@ -7335,6 +7379,61 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/to-supplier-return:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminSpoilagesIdToSupplierReturn
+      tags: [inventory]
+      summary: 'Chuyển phiếu hủy tạm "lỗi từ nhà cung cấp" thành phiếu trả nhà cung cấp tạm'
+      description: >-
+        Chỉ phiếu tạm (chưa trừ tồn), lý do SUPPLIER_DEFECT, không sinh từ kiểm kê, mọi lô của một nhà cung cấp. Người tạo hoặc người duyệt ở vị trí, và cần quyền lập phiếu trả (receipt:create) ở vị trí. Lập phiếu trả tạm cùng vị trí, cùng lô / lượng (chi phí nhập hoàn lại gợi ý theo tỷ lệ), chuyển ảnh sang phiếu trả, xóa phiếu hủy tạm (có nhật ký). Phiếu chờ duyệt ⇒ 409 (người duyệt trả về trước).
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [spoilage_id, supplier_return]
+                additionalProperties: false
+                properties:
+                  spoilage_id:
+                    type: string
+                    format: uuid
+                  supplier_return:
+                    $ref: '#/components/schemas/SupplierReturn'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -16412,6 +16511,21 @@ components:
           type: [string, 'null']
         can_see_price:
           type: boolean
+        photos:
+          description: 'ảnh hàng lỗi gắn trên phiếu (chỉ ở chi tiết) — chuyển từ phiếu hủy'
+          type: array
+          items:
+            type: object
+            required: [file_id, line_id, captured_at]
+            properties:
+              file_id:
+                type: string
+                format: uuid
+              line_id:
+                type: [string, 'null']
+              captured_at:
+                type: [string, 'null']
+                format: date-time
         lines:
           type: array
           items:

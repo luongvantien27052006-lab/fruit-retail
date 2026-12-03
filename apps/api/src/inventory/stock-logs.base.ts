@@ -341,6 +341,44 @@ export abstract class StockLogsBase {
     return { id, deleted: true };
   }
 
+  /**
+   * Lấy phiếu tạm để CHUYỂN thành chứng từ khác (ví dụ phiếu hủy "lỗi từ nhà cung cấp" ⇒ phiếu trả — lát 7b): khóa phiếu,
+   * đúng phiên bản, người tạo hoặc người duyệt ở vị trí (như xóa phiếu tạm). Phiếu sinh từ kiểm kê không chuyển (số đếm đã
+   * tách phần hủy — chỉ xử lý qua phiếu kiểm).
+   */
+  protected async takeDraft(id: string, version: number) {
+    const r = await this.lockEditable(id, version, false, false);
+    if (r.createdBy !== this.principal().userId && !(await this.canApproveAt(r.location)))
+      throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo hoặc người duyệt được chuyển phiếu tạm');
+    return r;
+  }
+
+  /** chuyển ảnh bằng chứng sang chứng từ mới (không mất ảnh), xóa phiếu tạm, ghi nhật ký */
+  protected async dropDraftMovingPhotos(
+    r: LogRow,
+    to: { ownerType: string; ownerId: string },
+    action: string,
+    extra: Record<string, unknown>,
+  ) {
+    const links = await this.tx.fileLink.findMany({
+      where: {
+        OR: [
+          { ownerType: this.kind.logOwner, ownerId: r.id },
+          ...(this.kind.lineOwner
+            ? [{ ownerType: this.kind.lineOwner, ownerId: { in: r.lines.map((l) => l.id) } }]
+            : []),
+        ],
+      },
+      select: { fileId: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    await this.unlinkAll(r);
+    for (const fileId of [...new Set(links.map((l) => l.fileId))])
+      await this.tx.fileLink.create({ data: { ownerType: to.ownerType, ownerId: to.ownerId, fileId, role: 'GOODS' } });
+    await this.deleteHeader(r.id);
+    await this.audit(action, r, { items: this.auditLines(r), photos_moved: links.length, ...extra });
+  }
+
   // ───────────────────────────── ảnh ─────────────────────────────
 
   /**

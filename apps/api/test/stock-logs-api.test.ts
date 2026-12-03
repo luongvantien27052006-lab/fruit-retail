@@ -372,6 +372,74 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     expect(err(await url(sm2, await photo(sm.userId)))).toEqual([404, 'RESOURCE_NOT_FOUND']);
   });
 
+  it('lát 7b: phiếu hủy tạm "lỗi từ nhà cung cấp" ⇒ phiếu trả tạm cùng lô / lượng, ảnh chuyển sang, phiếu hủy bị xóa', async () => {
+    const pear = await sku('Lê');
+    const b = await stock(pear, 3000, 30000);
+    const mk = async (reason: string) => {
+      const s = ok(
+        await sm.post('/admin/spoilages', {
+          location_id: shelf,
+          reason_code: reason,
+          note: 'Thối trong thùng',
+          lines: [{ batch_id: b, qty_g: 700 }],
+        }),
+        201,
+      );
+      return ok(
+        await sm.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: await photo(sm.userId) }),
+      );
+    };
+    const conv = (c: Client, s: Log) => c.post(`/admin/spoilages/${s.id}/to-supplier-return`, { version: s.version });
+    // lý do khác ⇒ 400; cửa hàng trưởng không có quyền lập phiếu trả ⇒ 403
+    const rotten = await mk('ROTTEN');
+    expect(err(await conv(e.master, rotten))).toEqual([400, 'INVALID_REQUEST']);
+    const s = await mk('SUPPLIER_DEFECT');
+    expect(err(await conv(sm, s))).toEqual([403, 'ACTION_FORBIDDEN']);
+    expect(err(await conv(e.master, { ...s, version: s.version + 5 }))).toEqual([409, 'VERSION_CONFLICT']);
+    const r = await conv(e.master, s);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const ret = (
+      r.body as {
+        supplier_return: {
+          id: string;
+          code: string;
+          status: string;
+          supplier: { id: string };
+          reason: string;
+          lines: { batch: { id: string }; qty_g: number }[];
+        };
+      }
+    ).supplier_return;
+    expect(ret).toMatchObject({ status: 'DRAFT', supplier: { id: supplier } });
+    expect(ret.reason).toBe(`Hàng lỗi từ phiếu hủy ${s.code}: Thối trong thùng`);
+    expect(ret.lines.map((l) => [l.batch.id, l.qty_g])).toEqual([[b, 700]]);
+    expect((await sm.get(`/admin/spoilages/${s.id}`)).status).toBe(404);
+    const links = await e.db.q(`SELECT owner_type, owner_id FROM core.file_links WHERE file_id = $1`, [
+      s.photos[0]?.file_id,
+    ]);
+    expect(links).toEqual([{ owner_type: 'supplier_return', owner_id: ret.id }]);
+    const audit = await e.db.q(
+      `SELECT after->>'supplier_return' AS ret FROM audit.logs WHERE action = 'spoilage.to_supplier_return' AND resource_id = $1`,
+      [s.id],
+    );
+    expect(audit[0]?.['ret']).toBe(ret.code);
+    // phiếu trả hiện ảnh hàng lỗi; người xem được phiếu trả tải được ảnh, cửa hàng khác không
+    const det = await e.master.get(`/admin/supplier-returns/${ret.id}`);
+    expect(schemaErrors('SupplierReturn', det.body)).toEqual([]);
+    expect((det.body as { photos: { file_id: string }[] }).photos.map((x) => x.file_id)).toEqual([
+      s.photos[0]?.file_id,
+    ]);
+    const purl = (c: Client) => c.get(`/admin/supplier-returns/${ret.id}/photos/${s.photos[0]?.file_id}/download-url`);
+    expect(err(await purl(sm))).toEqual([503, 'CONFIGURATION_NOT_READY']);
+    expect(err(await purl(await e.storeManager()))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect(await bal(b)).toBe(3000); // phiếu tạm chưa trừ tồn; hoàn thành phiếu trả mới trừ
+    // phiếu đang chờ duyệt ⇒ không chuyển (người duyệt trả về trước)
+    const pend = await mk('SUPPLIER_DEFECT');
+    const sub = ok(await sm.post(`/admin/spoilages/${pend.id}/submit`, { version: pend.version }));
+    expect(err(await conv(e.master, sub))).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    await ledgerOk();
+  });
+
   it('bốn mắt: người duyệt không sửa / gắn ảnh / gửi phiếu của người khác; lập phiếu không dò được tồn (vượt tồn chỉ chặn lúc duyệt)', async () => {
     const kiwi = await sku('Kiwi');
     const b = await stock(kiwi, 2000, 50000);

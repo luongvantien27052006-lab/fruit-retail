@@ -180,6 +180,14 @@ export class SpoilagesController extends logController(SpoilagesService, 'spoila
     return this.s.create({ location_id: b.location_id, reason: b.reason_code, note: b.note, lines: b.lines });
   }
 
+  /** phiếu hủy tạm "lỗi từ nhà cung cấp" ⇒ phiếu trả nhà cung cấp tạm (lát 7b); cần thêm quyền lập phiếu trả ở vị trí */
+  @RequirePermission('spoilage:create')
+  @HttpCode(200)
+  @Post(':id/to-supplier-return')
+  toSupplierReturn(@Param('id', Id) id: string, @Body(new ZodPipe(VersionOnly)) b: z.infer<typeof VersionOnly>) {
+    return this.s.toSupplierReturn(id, b.version);
+  }
+
   @RequirePermission('spoilage:create')
   @Patch(':id')
   update(@Param('id', Id) id: string, @Body(new ZodPipe(SpoilUpdate)) b: z.infer<typeof SpoilUpdate>) {

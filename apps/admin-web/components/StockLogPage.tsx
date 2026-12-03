@@ -26,6 +26,8 @@ export interface StockLogKind {
   reasons: Record<string, string>;
   /** web lập được phiếu (phiếu hủy bắt buộc ảnh chụp từ ứng dụng ⇒ không lập trên web) */
   canCreate: boolean;
+  /** phiếu tạm lý do "lỗi từ nhà cung cấp" chuyển được thành phiếu trả (chỉ phiếu hủy — lát 7b) */
+  convertReason?: string;
   /** tên trường lý do khi tạo: reason_code (hủy) / purpose (dùng nội bộ) */
   reasonField: 'reason_code' | 'purpose';
   intro: string;
@@ -184,10 +186,10 @@ export function StockLogPage({ kind }: { kind: StockLogKind }) {
           kind={kind}
           r={open}
           onChanged={apply}
-          onRemoved={(id) => {
+          onRemoved={(id, msg) => {
             setItems((cur) => cur.filter((y) => y.id !== id));
             setOpen(null);
-            a.setNotice(`Đã xóa ${kind.noun} tạm`);
+            a.setNotice(msg ?? `Đã xóa ${kind.noun} tạm`);
           }}
           onClose={() => setOpen(null)}
         />
@@ -334,7 +336,7 @@ function LogDetail({
   kind: StockLogKind;
   r: StockLog;
   onChanged: (x: StockLog) => void;
-  onRemoved: (id: string) => void;
+  onRemoved: (id: string, msg?: string) => void;
   onClose: () => void;
 }) {
   const [mode, setMode] = useState<'' | 'reject' | 'cancel'>('');
@@ -436,6 +438,36 @@ function LogDetail({
             >
               Xóa phiếu tạm
             </button>
+            {kind.convertReason && r.reason === kind.convertReason && !r.stocktake && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={a.busy || !lines.length}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      `Chuyển ${r.code} thành phiếu trả nhà cung cấp? Phiếu hủy tạm sẽ bị xóa, ảnh chuyển sang phiếu trả.`,
+                    )
+                  )
+                    return;
+                  void run(async () => {
+                    const x = await bff<{ supplier_return: { code: string } }>(
+                      `${kind.base}/${r.id}/to-supplier-return`,
+                      'POST',
+                      {
+                        version: r.version,
+                      },
+                    );
+                    onRemoved(
+                      r.id,
+                      `Đã chuyển ${r.code} thành phiếu trả ${x.supplier_return.code} (phiếu tạm) — kiểm và hoàn thành ở màn Trả nhà cung cấp`,
+                    );
+                  });
+                }}
+              >
+                Chuyển thành phiếu trả nhà cung cấp
+              </button>
+            )}
           </>
         )}
         {r.status === 'PENDING_APPROVAL' && (

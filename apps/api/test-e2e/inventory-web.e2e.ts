@@ -256,6 +256,48 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
     expect(await (await stockRow('Kệ bán')).innerText()).toContain('1,5 kg');
   });
 
+  it('lát 7b: phiếu hủy tạm "lỗi nhà cung cấp" (có ảnh) ⇒ Master chuyển thành phiếu trả, ảnh đi theo', async () => {
+    const fileId = randomUUID();
+    const sha = randomBytes(32);
+    await e.db.q(
+      `INSERT INTO core.files (id, kind, mime, storage_key, final_key, declared_bytes, declared_sha256, bytes, sha256, status,
+                               capture_source, captured_at, created_by, completed_at)
+       VALUES ($1, 'PHOTO_SPOILAGE', 'image/jpeg', $2, $3, 100, $4, 100, $4, 'READY', 'CAMERA', now(), $5, now())`,
+      [fileId, `files/t/${fileId}`, `final/t/${fileId}`, sha, sm.userId],
+    );
+    const c = await sm.post('/admin/spoilages', {
+      location_id: shelf,
+      reason_code: 'SUPPLIER_DEFECT',
+      lines: [{ batch_id: batchId, qty_g: 300 }],
+    });
+    expect(c.status).toBe(201);
+    const p = await sm.post(`/admin/spoilages/${c.body.id as string}/photos`, {
+      version: c.body.version,
+      file_id: fileId,
+    });
+    expect(p.status).toBe(200);
+
+    await page.goto(`${origin}/spoilages`);
+    await page.locator('label:has-text("Trạng thái") select').selectOption({ label: 'Phiếu tạm' });
+    await page.locator('button:has-text("Lọc")').click();
+    const row = page.locator('tbody tr', { hasText: c.body.code as string });
+    await row.locator('button:has-text("Mở")').click();
+    await page.locator('button:has-text("Chuyển thành phiếu trả nhà cung cấp")').click();
+    const note = page.locator('.notice:has-text("Đã chuyển")');
+    await note.waitFor();
+    const retCode = /phiếu trả (\S+)/.exec(await note.innerText())?.[1] ?? '';
+    expect(retCode).not.toBe('');
+    await row.waitFor({ state: 'detached' });
+
+    await page.goto(`${origin}/supplier-returns`);
+    await page.locator(`button[aria-label="Mở phiếu trả ${retCode}"]`).click();
+    await page.locator('h3:has-text("Ảnh hàng lỗi")').waitFor();
+    await page.locator('li:has-text("Ảnh 1") button:has-text("Tải ảnh")').click();
+    await page.locator('.error:has-text("Chưa cấu hình lưu trữ file")').waitFor();
+    // phiếu trả còn tạm ⇒ tồn chưa đổi
+    expect(await (await stockRow('Kệ bán')).innerText()).toContain('1,5 kg');
+  });
+
   it('dùng nội bộ: Master lập phiếu trưng bày ở kệ, gửi duyệt ⇒ chờ người khác duyệt', async () => {
     await page.goto(`${origin}/internal-uses`);
     const f = page.locator('form[aria-label="Lập phiếu dùng nội bộ"]');

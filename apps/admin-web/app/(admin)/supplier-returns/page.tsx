@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '../../../components/Alert';
 import { LocationPicker } from '../../../components/LocationPicker';
+import { PhotoList } from '../../../components/PhotoList';
 import { bff } from '../../../lib/client/api';
 import { dt } from '../../../lib/client/format';
 import { DOC_STATUS_VI, grams, reloadOnConflict, vnd } from '../../../lib/client/purchasing';
@@ -29,6 +30,7 @@ export default function SupplierReturnsPage() {
   const [open, setOpen] = useState<SupplierReturn | null>(null);
   const [pickerRev, setPickerRev] = useState(0);
   const seq = useRef(0);
+  const openSeq = useRef(0);
   const a = useAction();
 
   const load = useCallback(async (after?: string) => {
@@ -159,7 +161,14 @@ export default function SupplierReturnsPage() {
                       type="button"
                       className="secondary"
                       aria-label={`Mở phiếu trả ${x.code}`}
-                      onClick={() => setOpen(x)}
+                      onClick={() =>
+                        void a.load(async () => {
+                          // chi tiết có ảnh hàng lỗi (danh sách không kèm) — chỉ lấy phiếu bấm sau cùng
+                          const my = ++openSeq.current;
+                          const d = await bff<SupplierReturn>(`/api/admin/supplier-returns/${x.id}`);
+                          if (my === openSeq.current) setOpen(d);
+                        })
+                      }
                     >
                       Mở
                     </button>
@@ -215,6 +224,8 @@ function ReturnDetail({
   const [found, setFound] = useState<Batch[]>([]);
   const [batch, setBatch] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
+  // ảnh chỉ có ở chi tiết lúc mở; phản hồi các thao tác sửa không kèm ảnh ⇒ giữ ảnh của lần mở
+  const [photos] = useState(r.photos ?? []);
   const a = useAction();
   const draft = r.status === 'DRAFT';
   /** thao tác ghi: người khác vừa sửa phiếu (409) ⇒ tải lại phiếu rồi báo */
@@ -276,6 +287,12 @@ function ReturnDetail({
         {r.reason ? ` · Lý do: ${r.reason}` : ''}
         {r.cancel_reason ? ` · Lý do hủy: ${r.cancel_reason}` : ''}
       </p>
+      {photos.length > 0 && (
+        <>
+          <h3>Ảnh hàng lỗi</h3>
+          <PhotoList photos={photos} base={`/api/admin/supplier-returns/${r.id}/photos`} />
+        </>
+      )}
       <div className="table-wrap">
         <table>
           <thead>

@@ -12,5 +12,7 @@ import { ReceiptsService } from './receipts.service';
 @Module({
   controllers: [ReceiptsController, BatchesController, SupplierReturnsController],
   providers: [ReceiptsService, BatchesService, SupplierReturnsService, AuditOutboxService, ScopeService],
+  // phiếu hủy "lỗi từ nhà cung cấp" ⇒ phiếu trả (CP06 lát 7b)
+  exports: [SupplierReturnsService],
 })
 export class PurchasingModule {}

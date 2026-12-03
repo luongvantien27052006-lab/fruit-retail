@@ -8,6 +8,8 @@ import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
 import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
+import type { ObjectStorage } from '../infra/object-storage.service';
+import { evidenceDownloadUrl } from '../inventory/evidence-photo';
 import { escapeLike, stockBase, type SaleUnitType } from '../catalog/catalog-rules';
 import type { Prisma } from '../generated/prisma/client';
 import { nextCodes, stockWrite, vnDay } from '../common/stock-db';
@@ -124,7 +126,23 @@ export class SupplierReturnsService {
   async get(id: string) {
     const r = await this.tx.supplierReturn.findUnique({ where: { id }, include: INCLUDE });
     if (!r || !(await this.scope.hasLocation('receipt:read', r.location))) throw notFound();
-    return this.wire(r);
+    // ảnh hàng lỗi (chuyển từ phiếu hủy — CP06 lát 7b): chỉ ở chi tiết
+    const links = await this.tx.fileLink.findMany({
+      where: { ownerType: 'supplier_return', ownerId: id },
+      select: { fileId: true, file: { select: { capturedAt: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return {
+      ...this.wire(r),
+      photos: links.map((x) => ({ file_id: x.fileId, line_id: null, captured_at: x.file.capturedAt })),
+    };
+  }
+
+  /** đường dẫn tải ảnh gắn trên phiếu trả (người xem được phiếu) */
+  async photoUrl(id: string, fileId: string, storage: ObjectStorage) {
+    const r = await this.tx.supplierReturn.findUnique({ where: { id }, include: INCLUDE });
+    if (!r || !(await this.scope.hasLocation('receipt:read', r.location))) throw notFound();
+    return evidenceDownloadUrl(this.tx, storage, fileId, [{ ownerType: 'supplier_return', ownerIds: [r.id] }]);
   }
 
   async create(b: ReturnCreate) {

@@ -387,5 +387,53 @@ class ApiClient {
     }
   }
 
+  /// PUT ảnh thẳng lên kho file theo đường dẫn máy chủ vừa ký (§3.5). KHÔNG kèm token / mã máy (đường dẫn đã mang chữ
+  /// ký); chỉ nhận http(s). Kho file trả lỗi ⇒ ApiException `UPLOAD_FAILED`.
+  Future<void> putSigned(
+    String url,
+    Map<String, String> headers,
+    List<int> bytes,
+  ) async {
+    final u = Uri.tryParse(url);
+    if (u == null || (u.scheme != 'https' && u.scheme != 'http')) {
+      throw ApiException(
+        0,
+        'INVALID_REQUEST',
+        'Đường dẫn tải ảnh không hợp lệ',
+      );
+    }
+    http.Response r;
+    try {
+      r = await _http
+          .put(u, headers: headers, body: bytes)
+          .timeout(const Duration(seconds: 60));
+    } on TimeoutException {
+      throw ApiException(
+        0,
+        'NETWORK',
+        'Tải ảnh lên quá lâu — kiểm tra mạng rồi thử lại',
+      );
+    } on http.ClientException {
+      throw ApiException(
+        0,
+        'NETWORK',
+        'Không tải được ảnh lên — kiểm tra mạng rồi thử lại',
+      );
+    } on IOException {
+      throw ApiException(
+        0,
+        'NETWORK',
+        'Không tải được ảnh lên — kiểm tra mạng rồi thử lại',
+      );
+    }
+    if (r.statusCode < 200 || r.statusCode >= 300) {
+      throw ApiException(
+        r.statusCode,
+        'UPLOAD_FAILED',
+        'Kho file từ chối ảnh (mã ${r.statusCode}) — chụp lại rồi thử lại',
+      );
+    }
+  }
+
   void close() => _http.close();
 }

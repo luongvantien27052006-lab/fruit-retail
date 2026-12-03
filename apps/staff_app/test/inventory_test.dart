@@ -1,0 +1,621 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:staff_app/app_controller.dart';
+import 'package:staff_app/core/api_client.dart';
+import 'package:staff_app/core/device_identity.dart';
+import 'package:staff_app/core/photo.dart';
+import 'package:staff_app/inventory/transfers.dart';
+import 'package:staff_app/main.dart';
+
+import 'fake_api.dart';
+
+final jpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5]);
+
+/// API sổ kho giả: điều chuyển (soạn / xuất / nhận có ngưỡng lệch 10% bắt buộc lý do + ảnh như máy chủ), phiếu hủy (bắt
+/// buộc ảnh khi gửi), tải ảnh hai bước.
+class FakeInventory {
+  final requests = <String>[];
+  final bodies = <String, Map<String, dynamic>?>{};
+  final transfers = <String, Map<String, dynamic>>{};
+  final spoilages = <String, Map<String, dynamic>>{};
+  final presigns = <Map<String, dynamic>>[];
+  final completed = <String>[];
+  int fileSeq = 0;
+  int spSeq = 0;
+
+  http.Response ok(Object b, [int s = 200]) => http.Response(
+    jsonEncode(b),
+    s,
+    headers: {'content-type': 'application/json; charset=utf-8'},
+  );
+  http.Response err(int s, String code, String msg) => http.Response(
+    jsonEncode({'code': code, 'message': msg}),
+    s,
+    headers: {'content-type': 'application/json; charset=utf-8'},
+  );
+
+  static Map<String, dynamic> loc(String id, String code, String name) => {
+    'id': id,
+    'code': code,
+    'name': name,
+    'store_id': null,
+    'warehouse_id': null,
+  };
+
+  void seed() {
+    Map<String, dynamic> line(
+      String id,
+      int no,
+      String sku,
+      String batch,
+      int g,
+      int? shipped,
+    ) => {
+      'id': id,
+      'line_no': no,
+      'sku': {
+        'id': 'k$no',
+        'sku_code': 'S$no',
+        'name': sku,
+        'sale_unit_type': 'WEIGHT',
+      },
+      'batch': {'id': 'b$no', 'code': batch, 'expiry_date': '2026-12-20'},
+      'requested_g': g,
+      'requested_units': 0,
+      'shipped_g': shipped,
+      'shipped_units': shipped == null ? null : 0,
+      'received_g': null,
+      'received_units': null,
+      'variance_reason': null,
+    };
+    transfers['t1'] = {
+      'id': 't1',
+      'code': 'DC-1',
+      'status': 'IN_TRANSIT',
+      'version': 3,
+      'overdue': false,
+      'note': null,
+      'from_location': loc('w1', 'LANH', 'Kho lạnh'),
+      'to_location': loc('s1', 'KE', 'Kệ bán'),
+      'photos': <Object>[],
+      'lines': [
+        line('l1', 1, 'Xoài cát', 'B-XOAI', 2000, 2000),
+        line('l2', 2, 'Cam sành', 'B-CAM', 1000, 1000),
+      ],
+    };
+    transfers['t2'] = {
+      'id': 't2',
+      'code': 'DC-2',
+      'status': 'PICKING',
+      'version': 1,
+      'overdue': false,
+      'note': 'Giao sáng',
+      'from_location': loc('w1', 'LANH', 'Kho lạnh'),
+      'to_location': loc('s1', 'KE', 'Kệ bán'),
+      'photos': <Object>[],
+      'lines': [line('l3', 1, 'Nho xanh', 'B-NHO', 3000, null)],
+    };
+  }
+
+  Map<String, dynamic> wireSp(Map<String, dynamic> s) => {
+    ...s,
+    'line_count': (s['lines'] as List).length,
+  };
+
+  Future<http.Response?> handle(
+    http.Request req,
+    Map<String, dynamic>? body,
+  ) async {
+    final p = req.url.path;
+    final m = req.method;
+    requests.add('$m $p');
+    bodies['$m $p'] = body;
+
+    // ───── tải ảnh
+    if (m == 'POST' && p == '/v1/files/presign') {
+      presigns.add(body!);
+      final id = 'f${++fileSeq}';
+      return ok({
+        'id': id,
+        'upload_url': 'https://files.test/up/$id?sig=1',
+        'method': 'PUT',
+        'headers': {'Content-Type': body['mime']},
+      });
+    }
+    if (m == 'POST' && p.startsWith('/v1/files/') && p.endsWith('/complete')) {
+      completed.add(p.split('/')[3]);
+      return ok({'id': p.split('/')[3], 'status': 'READY'});
+    }
+
+    // ───── điều chuyển
+    if (m == 'GET' && p == '/v1/admin/transfers') {
+      final st = req.url.queryParameters['status'];
+      return ok({
+        'items': transfers.values.where((t) => t['status'] == st).toList(),
+        'next_after': null,
+      });
+    }
+    final tm = RegExp(r'^/v1/admin/transfers/(t\d)(/.*)?$').firstMatch(p);
+    if (tm != null) {
+      final t = transfers[tm.group(1)]!;
+      final rest = tm.group(2) ?? '';
+      if (m == 'GET') return ok(t);
+      final v = (body?['version'] as num?)?.toInt();
+      if (v != t['version']) {
+        return err(409, 'VERSION_CONFLICT', 'Phiếu vừa được người khác sửa');
+      }
+      final lines = (t['lines'] as List).cast<Map<String, dynamic>>();
+      if (m == 'PATCH' && rest.startsWith('/lines/')) {
+        final l = lines.firstWhere((x) => x['id'] == rest.split('/').last);
+        final b = body!['line'] as Map<String, dynamic>;
+        if (b.containsKey('shipped_g')) l['shipped_g'] = b['shipped_g'];
+        if (b.containsKey('shipped_units')) {
+          l['shipped_units'] = b['shipped_units'];
+        }
+      } else if (rest == '/ship') {
+        for (final l in lines) {
+          l['shipped_g'] ??= l['requested_g'];
+          l['shipped_units'] ??= l['requested_units'];
+        }
+        t['status'] = 'IN_TRANSIT';
+      } else if (rest == '/photos') {
+        (t['photos'] as List).add({
+          'file_id': body!['file_id'],
+          'line_id': body['line_id'],
+          'captured_at': '2026-12-03T10:00:00Z',
+        });
+      } else if (rest == '/receive') {
+        final photos = (t['photos'] as List).cast<Map<String, dynamic>>();
+        for (final x in (body!['lines'] as List).cast<Map<String, dynamic>>()) {
+          final l = lines.firstWhere((y) => y['id'] == x['line_id']);
+          final sg = (l['shipped_g'] as num).toInt();
+          final rg = (x['received_g'] as num? ?? 0).toInt();
+          if (overThreshold(sg, rg)) {
+            if ((x['variance_reason'] as String?)?.isNotEmpty != true) {
+              return err(
+                400,
+                'INVALID_REQUEST',
+                'Dòng ${l['line_no']} lệch vượt ngưỡng — bắt buộc ghi lý do',
+              );
+            }
+            if (!photos.any(
+              (ph) => ph['line_id'] == null || ph['line_id'] == l['id'],
+            )) {
+              return err(
+                400,
+                'INVALID_REQUEST',
+                'Dòng ${l['line_no']} lệch vượt ngưỡng — bắt buộc ảnh chụp',
+              );
+            }
+          }
+          l['received_g'] = rg;
+          l['received_units'] = x['received_units'];
+          l['variance_reason'] = x['variance_reason'];
+        }
+        t['status'] = 'RECEIVED';
+      } else if (rest == '/close') {
+        t['status'] = 'CLOSED';
+      } else {
+        return null;
+      }
+      t['version'] = v! + 1;
+      return ok(t);
+    }
+
+    // ───── hủy hàng
+    if (m == 'GET' && p == '/v1/admin/locations') {
+      return ok({
+        'items': [
+          {...loc('s1', 'KE', 'Kệ bán'), 'type': 'SHELF', 'archived_at': null},
+          {
+            ...loc('s2', 'TRANSIT', 'Đang vận chuyển'),
+            'type': 'IN_TRANSIT',
+            'archived_at': null,
+          },
+        ],
+      });
+    }
+    if (m == 'GET' && p == '/v1/admin/stock') {
+      expect(req.url.queryParameters['location_id'], 's1');
+      return ok({
+        'items': [
+          {
+            'location': loc('s1', 'KE', 'Kệ bán'),
+            'batch': {
+              'id': 'b9',
+              'code': 'B-XOAI-9',
+              'expiry_date': '2026-12-10',
+              'status': 'ACTIVE',
+            },
+            'sku': {
+              'id': 'k9',
+              'sku_code': 'XOAI',
+              'name': 'Xoài cát',
+              'sale_unit_type': 'WEIGHT',
+            },
+            'on_hand_g': 5000,
+            'on_hand_units': 0,
+          },
+        ],
+        'next_after': null,
+      });
+    }
+    if (m == 'GET' && p == '/v1/admin/spoilages') {
+      final st = req.url.queryParameters['status'];
+      return ok({
+        'items': spoilages.values
+            .where((s) => s['status'] == st)
+            .map(wireSp)
+            .toList(),
+        'next_after': null,
+      });
+    }
+    if (m == 'POST' && p == '/v1/admin/spoilages') {
+      final id = 'sp${++spSeq}';
+      spoilages[id] = {
+        'id': id,
+        'code': 'PH-$spSeq',
+        'status': 'DRAFT',
+        'version': 0,
+        'location': loc('s1', 'KE', 'Kệ bán'),
+        'reason': body!['reason_code'],
+        'note': body['note'],
+        'stocktake': null,
+        'photos': <Object>[],
+        'lines': [
+          for (final l in (body['lines'] as List).cast<Map<String, dynamic>>())
+            {
+              'id': 'sl$spSeq',
+              'batch': {
+                'id': l['batch_id'],
+                'code': 'B-XOAI-9',
+                'expiry_date': '2026-12-10',
+              },
+              'sku': {
+                'id': 'k9',
+                'sku_code': 'XOAI',
+                'name': 'Xoài cát',
+                'sale_unit_type': 'WEIGHT',
+              },
+              'qty_g': l['qty_g'] ?? 0,
+              'qty_units': l['qty_units'] ?? 0,
+            },
+        ],
+      };
+      return ok(spoilages[id]!, 201);
+    }
+    final sm = RegExp(r'^/v1/admin/spoilages/(sp\d+)(/.*)?$').firstMatch(p);
+    if (sm != null) {
+      final s = spoilages[sm.group(1)]!;
+      final rest = sm.group(2) ?? '';
+      if (m == 'GET') return ok(s);
+      if (m == 'DELETE' && rest.isEmpty) {
+        spoilages.remove(sm.group(1));
+        return http.Response('', 204);
+      }
+      final v =
+          (body?['version'] as num?)?.toInt() ??
+          int.tryParse(req.url.queryParameters['version'] ?? '');
+      if (v != s['version']) {
+        return err(409, 'VERSION_CONFLICT', 'Phiếu vừa được người khác sửa');
+      }
+      if (rest == '/photos') {
+        (s['photos'] as List).add({
+          'file_id': body!['file_id'],
+          'line_id': body['line_id'],
+          'captured_at': '2026-12-03T10:00:00Z',
+        });
+      } else if (rest == '/submit') {
+        if ((s['photos'] as List).isEmpty) {
+          return err(
+            400,
+            'INVALID_REQUEST',
+            'Phiếu hủy bắt buộc ít nhất một ảnh chụp trực tiếp',
+          );
+        }
+        s['status'] = 'PENDING_APPROVAL';
+      } else if (rest == '/lines' && m == 'POST') {
+        (s['lines'] as List).add({
+          'id': 'sl-x${(s['lines'] as List).length}',
+          'batch': {
+            'id': body!['batch_id'],
+            'code': 'B-XOAI-9',
+            'expiry_date': '2026-12-10',
+          },
+          'sku': {
+            'id': 'k9',
+            'sku_code': 'XOAI',
+            'name': 'Xoài cát',
+            'sale_unit_type': 'WEIGHT',
+          },
+          'qty_g': body['qty_g'] ?? 0,
+          'qty_units': body['qty_units'] ?? 0,
+        });
+      } else {
+        return null;
+      }
+      s['version'] = v! + 1;
+      return ok(s);
+    }
+    return null;
+  }
+}
+
+void main() {
+  late FakeApi fake;
+  late FakeInventory inv;
+  late MemoryDeviceStore store;
+  late Future<CapturedPhoto?> Function() capture;
+
+  setUp(() {
+    fake = FakeApi();
+    inv = FakeInventory()..seed();
+    fake.extra = inv.handle;
+    store = MemoryDeviceStore();
+    capture = () async => CapturedPhoto(jpeg, DateTime.now());
+  });
+
+  Future<AppController> home(WidgetTester t, {bool shipper = false}) async {
+    t.view.physicalSize = const Size(1200, 2400);
+    t.view.devicePixelRatio = 1.0;
+    addTearDown(t.view.reset);
+    final c = AppController(
+      api: ApiClient(
+        base: Uri.parse('http://localhost:8080'),
+        client: fake.client(),
+      ),
+      store: store,
+      platform: 'android',
+      idleLock: const Duration(minutes: 5),
+      capture: () => capture(),
+    );
+    await t.pumpWidget(StaffApp(controller: c));
+    await c.init();
+    await t.pumpAndSettle();
+    if (shipper) {
+      await t.tap(find.byKey(const Key('mode')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Giao hàng').last);
+      await t.pumpAndSettle();
+    }
+    await t.enterText(find.byKey(const Key('device_name')), 'Máy cửa hàng');
+    await t.enterText(
+      find.byKey(const Key('enrollment_code')),
+      'abcd-efgh-2345',
+    );
+    await t.tap(find.byKey(const Key('register')));
+    await t.pumpAndSettle();
+    fake.deviceStatus = 'ACTIVE';
+    await t.tap(find.byKey(const Key('to_pin')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('staff_code')), 'NV01');
+    await t.enterText(find.byKey(const Key('pin')), '246813');
+    await t.tap(find.byKey(const Key('login')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('greeting')), findsOneWidget);
+    return c;
+  }
+
+  Future<void> tap(WidgetTester t, Key k) async {
+    await t.ensureVisible(find.byKey(k));
+    await t.tap(find.byKey(k));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> done(WidgetTester t, AppController c) async {
+    await c.lock(); // dọn đồng hồ tự khóa trước khi test kết thúc
+    await t.pumpAndSettle();
+  }
+
+  testWidgets(
+    'nhận điều chuyển: lệch 15% ⇒ báo cần lý do + ảnh; chụp ảnh dòng (tải hai bước) ⇒ ghi nhận; ô trống ⇒ nhận đúng lượng xuất; đóng phiếu',
+    (t) async {
+      final c = await home(t);
+      await tap(t, const Key('open_transfers'));
+      expect(find.byKey(const Key('tr_item_DC-1')), findsOneWidget);
+      expect(find.byKey(const Key('tr_item_DC-2')), findsOneWidget);
+      await tap(t, const Key('tr_item_DC-1'));
+      expect(find.text('Phiếu DC-1 — Đang vận chuyển'), findsOneWidget);
+
+      await t.enterText(find.byKey(const Key('tr_recv_g_1')), '1700');
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('tr_over_1')), findsOneWidget);
+      expect(find.byKey(const Key('tr_over_2')), findsNothing);
+      // chưa có lý do ⇒ máy chủ từ chối, phiếu không đổi
+      await tap(t, const Key('tr_receive'));
+      await tap(t, const Key('tr_receive_yes'));
+      expect(find.textContaining('bắt buộc ghi lý do'), findsOneWidget);
+      await t.enterText(
+        find.byKey(const Key('tr_reason_1')),
+        'Dập khi bốc xếp',
+      );
+      await tap(t, const Key('tr_receive'));
+      await tap(t, const Key('tr_receive_yes'));
+      expect(find.textContaining('bắt buộc ảnh chụp'), findsOneWidget);
+      expect(inv.transfers['t1']!['status'], 'IN_TRANSIT');
+
+      // chụp ảnh dòng 1 ⇒ xin chỗ tải (CAMERA, mã băm, giờ chụp) ⇒ PUT kho file ⇒ hoàn tất ⇒ gắn vào dòng
+      await tap(t, const Key('tr_photo_1'));
+      expect(find.text('Đã gắn ảnh cho dòng 1'), findsOneWidget);
+      expect(find.text('Ảnh đã gắn: 1'), findsOneWidget);
+      final pre = inv.presigns.single;
+      expect(pre['capture_source'], 'CAMERA');
+      expect(pre['kind'], 'PHOTO_SPOILAGE');
+      expect(pre['bytes'], jpeg.length);
+      final sha = (await Sha256().hash(
+        jpeg,
+      )).bytes.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+      expect(pre['sha256'], sha);
+      expect(DateTime.parse(pre['captured_at'] as String).isUtc, isTrue);
+      final up = fake.uploads.single;
+      expect(up.method, 'PUT');
+      expect(up.bodyBytes, jpeg);
+      expect(
+        up.headers['authorization'],
+        isNull,
+      ); // đường dẫn đã ký — không gửi token
+      expect(up.headers['x-device-id'], isNull);
+      expect(inv.completed, ['f1']);
+      expect(inv.bodies['POST /v1/admin/transfers/t1/photos'], {
+        'version': 3,
+        'file_id': 'f1',
+        'line_id': 'l1',
+      });
+      // ô nhập vẫn giữ sau khi gắn ảnh (cùng trạng thái)
+      expect(find.text('1700'), findsOneWidget);
+
+      await tap(t, const Key('tr_receive'));
+      await tap(t, const Key('tr_receive_yes'));
+      expect(find.text('Đã ghi nhận nhận hàng'), findsOneWidget);
+      expect(find.text('Phiếu DC-1 — Đã nhận'), findsOneWidget);
+      final sent =
+          (inv.bodies['POST /v1/admin/transfers/t1/receive']!['lines'] as List)
+              .cast<Map<String, dynamic>>();
+      expect(sent[0], {
+        'line_id': 'l1',
+        'received_g': 1700,
+        'received_units': 0,
+        'variance_reason': 'Dập khi bốc xếp',
+      });
+      // dòng 2 để trống ⇒ nhận đúng lượng đã xuất
+      expect(sent[1], {
+        'line_id': 'l2',
+        'received_g': 1000,
+        'received_units': 0,
+      });
+      expect(find.byKey(const Key('tr_recv_g_1')), findsNothing);
+
+      await tap(t, const Key('tr_close'));
+      expect(find.text('Phiếu DC-1 — Đã đóng'), findsOneWidget);
+      await done(t, c);
+    },
+  );
+
+  testWidgets(
+    'kho soạn hàng: ghi lượng xuất thực tế ⇒ xuất (hỏi lại); người khác vừa sửa ⇒ tải lại + báo',
+    (t) async {
+      final c = await home(t);
+      await tap(t, const Key('open_transfers'));
+      await tap(t, const Key('tr_item_DC-2'));
+      expect(find.text('Ghi chú: Giao sáng'), findsOneWidget);
+      await tap(t, const Key('tr_ship_save_1'));
+      expect(find.textContaining('Ghi lượng xuất thực tế'), findsWidgets);
+      await t.enterText(find.byKey(const Key('tr_ship_g_1')), '2.950');
+      inv.transfers['t2']!['version'] = 2; // người khác vừa sửa phiếu
+      await tap(t, const Key('tr_ship_save_1'));
+      expect(find.textContaining('đã tải lại phiếu'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('tr_ship_g_1')), '2950');
+      await tap(t, const Key('tr_ship_save_1'));
+      expect(find.text('Đã ghi lượng xuất dòng 1'), findsOneWidget);
+      expect(inv.bodies['PATCH /v1/admin/transfers/t2/lines/l3'], {
+        'version': 2,
+        'line': {'shipped_g': 2950},
+      });
+      await tap(t, const Key('tr_ship'));
+      await tap(t, const Key('tr_ship_no'));
+      expect(inv.transfers['t2']!['status'], 'PICKING');
+      await tap(t, const Key('tr_ship'));
+      await tap(t, const Key('tr_ship_yes'));
+      expect(find.text('Phiếu DC-2 — Đang vận chuyển'), findsOneWidget);
+      expect(find.textContaining('Xuất 2,95 kg'), findsOneWidget);
+      await done(t, c);
+    },
+  );
+
+  testWidgets(
+    'hủy hàng: tìm lô ở kệ ⇒ tạo phiếu tạm ⇒ chưa ảnh không gửi được ⇒ chụp ảnh cả phiếu ⇒ gửi duyệt',
+    (t) async {
+      final c = await home(t);
+      await tap(t, const Key('open_spoilages'));
+      // chỉ một vị trí dùng được (bỏ vị trí đang vận chuyển) ⇒ chọn sẵn
+      expect(find.text('KE — Kệ bán'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('sp_note')), 'Thối đáy thùng');
+      await t.enterText(find.byKey(const Key('bp_q')), 'xoai');
+      await tap(t, const Key('bp_search'));
+      expect(
+        find.textContaining('B-XOAI-9 — Xoài cát — còn 5 kg'),
+        findsOneWidget,
+      );
+      await tap(t, const Key('bp_submit'));
+      expect(find.text('Ghi khối lượng (gam) hoặc số đơn vị'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('bp_g')), '400');
+      await tap(t, const Key('bp_submit'));
+      expect(find.text('Phiếu PH-1 — Phiếu tạm'), findsOneWidget);
+      expect(inv.bodies['POST /v1/admin/spoilages'], {
+        'location_id': 's1',
+        'reason_code': 'ROTTEN',
+        'note': 'Thối đáy thùng',
+        'lines': [
+          {'batch_id': 'b9', 'qty_g': 400},
+        ],
+      });
+      final submit = find.byKey(const Key('sp_submit'));
+      expect(t.widget<FilledButton>(submit).onPressed, isNull);
+
+      // bỏ chụp ⇒ không gửi gì
+      capture = () async => null;
+      await tap(t, const Key('sp_photo_all'));
+      expect(inv.presigns, isEmpty);
+      capture = () async => CapturedPhoto(jpeg, DateTime.now());
+      await tap(t, const Key('sp_photo_all'));
+      expect(find.text('Ảnh đã gắn: 1'), findsOneWidget);
+      await tap(t, const Key('sp_submit'));
+      expect(find.text('Đã gửi duyệt'), findsOneWidget);
+      expect(find.text('Phiếu PH-1 — Chờ duyệt'), findsOneWidget);
+      // quay lại danh sách ⇒ phiếu nằm ở "Đang chờ duyệt"
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('sp_item_PH-1')), findsOneWidget);
+      await done(t, c);
+    },
+  );
+
+  testWidgets(
+    'máy không có camera ⇒ báo dùng máy tính bảng; kho file từ chối ⇒ báo, không gắn ảnh',
+    (t) async {
+      final c = await home(t);
+      await tap(t, const Key('open_transfers'));
+      await tap(t, const Key('tr_item_DC-1'));
+      capture = () async => throw CameraUnavailable();
+      await tap(t, const Key('tr_photo_all'));
+      expect(
+        find.textContaining('Máy này không chụp ảnh được'),
+        findsOneWidget,
+      );
+      capture = () async => CapturedPhoto(jpeg, DateTime.now());
+      fake.uploadStatus = 403;
+      await tap(t, const Key('tr_photo_all'));
+      expect(find.textContaining('Kho file từ chối ảnh'), findsOneWidget);
+      expect(inv.completed, isEmpty);
+      expect(find.text('Ảnh đã gắn: 0'), findsOneWidget);
+      // ảnh không phải JPEG ⇒ không xin chỗ tải
+      fake.uploadStatus = 200;
+      capture = () async =>
+          CapturedPhoto(Uint8List.fromList([1, 2, 3, 4]), DateTime.now());
+      final before = inv.presigns.length;
+      await tap(t, const Key('tr_photo_all'));
+      expect(find.textContaining('không đúng định dạng'), findsOneWidget);
+      expect(inv.presigns.length, before);
+      await done(t, c);
+    },
+  );
+
+  testWidgets('máy giao hàng không có nút điều chuyển / hủy hàng', (t) async {
+    final c = await home(t, shipper: true);
+    expect(find.byKey(const Key('open_transfers')), findsNothing);
+    expect(find.byKey(const Key('open_spoilages')), findsNothing);
+    await done(t, c);
+  });
+
+  test('ngưỡng lệch 10%', () {
+    expect(overThreshold(2000, 1800), isFalse); // đúng 10%
+    expect(overThreshold(2000, 1799), isTrue);
+    expect(overThreshold(2000, 2201), isTrue);
+    expect(overThreshold(0, 5), isFalse);
+  });
+}

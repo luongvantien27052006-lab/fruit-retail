@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../inventory/spoilages.dart';
+import '../inventory/transfers.dart';
 import '../receiving/receiving.dart';
 
 import '../app_controller.dart';
@@ -391,11 +393,11 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 16),
               Text(
                 c.session?.warehouseId != null
-                    ? 'Máy đặt ở kho tổng: nhận hàng từ nhà cung cấp.'
+                    ? 'Máy đặt ở kho tổng: nhận hàng, điều chuyển, hủy hàng hỏng.'
                     : switch (c.identity?.mode) {
                         StaffMode.counter => 'Màn bán hàng sẽ có ở bản sau.',
                         StaffMode.tablet =>
-                          'Soạn đơn, kiểm kho sẽ có ở bản sau.',
+                          'Điều chuyển, hủy hàng hỏng; soạn đơn sẽ có ở bản sau.',
                         StaffMode.shipper =>
                           'Danh sách giao hàng sẽ có ở bản sau.',
                         null => '',
@@ -413,6 +415,31 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   icon: const Icon(Icons.inventory_2_outlined),
                   label: const Text('Nhận hàng từ nhà cung cấp'),
+                ),
+              ],
+              // sổ kho trên máy (CP06 lát 8): điều chuyển + hủy hàng có ảnh — không cho máy giao hàng
+              if (c.identity?.mode != StaffMode.shipper) ...[
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  key: const Key('open_transfers'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => TransfersScreen(c: c),
+                    ),
+                  ),
+                  icon: const Icon(Icons.local_shipping_outlined),
+                  label: const Text('Điều chuyển hàng'),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  key: const Key('open_spoilages'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SpoilagesScreen(c: c),
+                    ),
+                  ),
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                  label: const Text('Hủy hàng hỏng'),
                 ),
               ],
               const SizedBox(height: 16),

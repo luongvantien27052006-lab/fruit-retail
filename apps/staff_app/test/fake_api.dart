@@ -19,6 +19,10 @@ class FakeApi {
   int tokenSeq = 1;
   bool failNetwork = false;
 
+  /// PUT ảnh lên "kho file" giả (host files.test — đường dẫn ký sẵn, không qua xác thực API)
+  final uploads = <http.Request>[];
+  int uploadStatus = 200;
+
   /// nơi đặt máy trả trong đăng nhập (kho tổng ⇒ máy tính bảng nhận hàng — CP05 lát 6b)
   String? warehouseId;
   String? storeId = '00000000-0000-4000-8000-0000000000s1';
@@ -88,6 +92,10 @@ class FakeApi {
   }
 
   MockClient client() => MockClient((req) async {
+    if (req.url.host == 'files.test') {
+      uploads.add(req);
+      return http.Response('', uploadStatus);
+    }
     if (failConnect) {
       // đúng như dart:io trên Windows (thông điệp KHÔNG chứa "connection refused")
       throw const SocketException(

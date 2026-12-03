@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'core/api_client.dart';
 import 'core/device_identity.dart';
+import 'core/photo.dart';
 
 enum Stage { loading, failed, setup, pending, pin, revoked, home }
 
@@ -15,7 +16,11 @@ class AppController extends ChangeNotifier {
     required this.platform,
     required this.idleLock,
     this.now = DateTime.now,
+    this.capture = cameraCapture,
   });
+
+  /// chụp ảnh bằng chứng (camera thật; test thay bằng ảnh giả)
+  final PhotoCapture capture;
 
   /// đồng hồ thay được trong test (mốc thao tác cuối)
   final DateTime Function() now;

@@ -14,6 +14,7 @@ dependencies:
   flutter_libserialport: ^0.6.0
   flutter_secure_storage: 11.2.0
   http: 1.6.0
+  image_picker: 1.2.4
   money_weight:
     path: ../../packages/money_weight/dart
   uuid: 4.6.0

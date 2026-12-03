@@ -278,6 +278,11 @@ function TransferDetail({
     for (const l of t.lines) {
       const q = qtyFields(f, `g_${l.id}`, `u_${l.id}`, 'received');
       if (typeof q === 'string') return a.setErr(q);
+      // để trống cả hai ô ⇒ nhận đúng lượng đã xuất (máy chủ coi trường thiếu là 0)
+      if (!Object.keys(q).length) {
+        q.received_g = l.shipped_g ?? 0;
+        q.received_units = l.shipped_units ?? 0;
+      }
       const reason = String(f.get(`r_${l.id}`) ?? '').trim();
       lines.push({ line_id: l.id, ...q, ...(reason ? { variance_reason: reason } : {}) });
     }

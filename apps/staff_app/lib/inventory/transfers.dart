@@ -17,8 +17,8 @@ const transferStatusLabel = {
 bool overThreshold(num shipped, num received) =>
     shipped > 0 && (shipped - received).abs() * 100 > shipped * 10;
 
-/// Danh sách điều chuyển cần làm ở nơi đặt máy (CP06 lát 8): kho soạn / xuất, cửa hàng nhận / đóng. Máy chủ chỉ trả phiếu
-/// trong phạm vi của nhân viên; nút thao tác hiện theo trạng thái, quyền theo bước do máy chủ kiểm.
+/// Danh sách điều chuyển cần làm ở nơi đặt máy (CP06 lát 8): phiếu tạm / đang soạn có NƠI XUẤT ở đây (soạn, xuất); đang vận
+/// chuyển / đã nhận có NƠI NHẬN ở đây (nhận, đóng). Quyền theo bước vẫn do máy chủ kiểm.
 class TransfersScreen extends StatefulWidget {
   const TransfersScreen({super.key, required this.c});
   final AppController c;
@@ -45,6 +45,14 @@ class _TransfersScreenState extends State<TransfersScreen> {
     _load();
   }
 
+  /// vị trí thuộc nơi đặt máy (cửa hàng hoặc kho tổng)
+  bool _here(Object? loc) {
+    final s = widget.c.session;
+    if (loc is! Map || s == null) return false;
+    return (s.storeId != null && loc['store_id'] == s.storeId) ||
+        (s.warehouseId != null && loc['warehouse_id'] == s.warehouseId);
+  }
+
   Future<void> _load() async {
     final my = ++_seq;
     try {
@@ -54,11 +62,28 @@ class _TransfersScreenState extends State<TransfersScreen> {
       ]);
       if (!mounted || my != _seq) return;
       setState(() {
-        _lists = {for (var i = 0; i < _groups.length; i++) _groups[i].$1: r[i]};
+        _lists = {
+          for (var i = 0; i < _groups.length; i++)
+            _groups[i].$1: r[i]
+                .where(
+                  (t) => _here(
+                    _groups[i].$1 == 'DRAFT' || _groups[i].$1 == 'PICKING'
+                        ? t['from_location']
+                        : t['to_location'],
+                  ),
+                )
+                .toList(),
+        };
         _error = null;
       });
     } on ApiException catch (e) {
-      if (mounted && my == _seq) setState(() => _error = e.message);
+      if (mounted && my == _seq) {
+        setState(
+          () => _error = e.code == 'ACTION_FORBIDDEN'
+              ? 'Tài khoản của bạn không có quyền điều chuyển hàng'
+              : e.message,
+        );
+      }
     } catch (_) {
       if (mounted && my == _seq) {
         setState(
@@ -201,18 +226,36 @@ class _TransferScreenState extends DocState<TransferScreen> {
         ...?b,
       });
 
-  /// lượng nhận của dòng: ô trống ⇒ đúng lượng đã xuất
+  /// lượng nhận của dòng: TỪNG ô trống ⇒ đúng lượng đã xuất của chiều đó (hàng cân theo quả chỉ ghi gam không mất số quả)
   (int, int) _received(Map<String, dynamic> l) {
     final x = _in(l['id'] as String);
-    final g = intField(x.g);
-    final u = intField(x.u);
-    if (g == null && u == null) {
-      return (
-        (l['shipped_g'] as num? ?? 0).toInt(),
-        (l['shipped_units'] as num? ?? 0).toInt(),
-      );
+    return (
+      intField(x.g) ?? (l['shipped_g'] as num? ?? 0).toInt(),
+      intField(x.u) ?? (l['shipped_units'] as num? ?? 0).toInt(),
+    );
+  }
+
+  /// dòng có lượng xuất đã gõ nhưng chưa bấm "Ghi lượng xuất" (khác lượng đang lưu)
+  List<Object?> _unsavedShipped() {
+    final out = <Object?>[];
+    for (final l in _lines) {
+      final x = _inputs[l['id']];
+      if (x == null) continue;
+      int? g;
+      int? u;
+      try {
+        g = intField(x.g);
+        u = intField(x.u);
+      } on FormatException {
+        out.add(l['line_no']);
+        continue;
+      }
+      if ((g != null && g != l['shipped_g']) ||
+          (u != null && u != l['shipped_units'])) {
+        out.add(l['line_no']);
+      }
     }
-    return (g ?? 0, u ?? 0);
+    return out;
   }
 
   bool _lineOver(Map<String, dynamic> l) {
@@ -270,7 +313,7 @@ class _TransferScreenState extends DocState<TransferScreen> {
       context,
       title: 'Ghi nhận nhận hàng?',
       body:
-          'Ô để trống được tính là nhận đúng lượng đã xuất. Sau khi ghi nhận, hàng vào nơi nhận và không sửa được lượng.',
+          'Ô để trống (gam hoặc số đơn vị) được tính là nhận đúng lượng đã xuất của ô đó. Sau khi ghi nhận, hàng vào nơi nhận và không sửa được lượng.',
       yes: 'Ghi nhận',
       keyPrefix: 'tr_receive',
     )) {
@@ -442,6 +485,15 @@ class _TransferScreenState extends DocState<TransferScreen> {
                       onPressed: busy
                           ? null
                           : () async {
+                              // lượng đã gõ mà chưa ghi ⇒ máy chủ sẽ xuất theo lượng yêu cầu — chặn, báo dòng nào
+                              final unsaved = _unsavedShipped();
+                              if (unsaved.isNotEmpty) {
+                                setState(
+                                  () => error =
+                                      'Dòng ${unsaved.join(', ')}: lượng xuất đã gõ chưa ghi — bấm "Ghi lượng xuất" hoặc xóa ô rồi mới xuất hàng',
+                                );
+                                return;
+                              }
                               if (!await confirm(
                                 context,
                                 title: 'Xuất hàng?',

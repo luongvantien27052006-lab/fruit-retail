@@ -39,13 +39,25 @@ class FakeInventory {
     headers: {'content-type': 'application/json; charset=utf-8'},
   );
 
-  static Map<String, dynamic> loc(String id, String code, String name) => {
+  static const storeId = '00000000-0000-4000-8000-0000000000s1';
+  static Map<String, dynamic> loc(
+    String id,
+    String code,
+    String name, {
+    String? store,
+    String? wh,
+  }) => {
     'id': id,
     'code': code,
     'name': name,
-    'store_id': null,
-    'warehouse_id': null,
+    'store_id': store,
+    'warehouse_id': wh,
   };
+  static final cold = loc('w1', 'LANH', 'Kho lạnh', wh: 'wh1');
+  static final shelf = loc('s1', 'KE', 'Kệ bán', store: storeId);
+
+  /// bước hoàn tất tải ảnh trả REJECTED (máy chủ đối chiếu mã băm lệch)
+  bool rejectNext = false;
 
   void seed() {
     Map<String, dynamic> line(
@@ -54,21 +66,23 @@ class FakeInventory {
       String sku,
       String batch,
       int g,
-      int? shipped,
-    ) => {
+      int? shipped, {
+      String type = 'WEIGHT',
+      int? units,
+    }) => {
       'id': id,
       'line_no': no,
       'sku': {
         'id': 'k$no',
         'sku_code': 'S$no',
         'name': sku,
-        'sale_unit_type': 'WEIGHT',
+        'sale_unit_type': type,
       },
       'batch': {'id': 'b$no', 'code': batch, 'expiry_date': '2026-12-20'},
       'requested_g': g,
-      'requested_units': 0,
+      'requested_units': units ?? 0,
       'shipped_g': shipped,
-      'shipped_units': shipped == null ? null : 0,
+      'shipped_units': shipped == null ? null : (units ?? 0),
       'received_g': null,
       'received_units': null,
       'variance_reason': null,
@@ -80,12 +94,22 @@ class FakeInventory {
       'version': 3,
       'overdue': false,
       'note': null,
-      'from_location': loc('w1', 'LANH', 'Kho lạnh'),
-      'to_location': loc('s1', 'KE', 'Kệ bán'),
+      'from_location': cold,
+      'to_location': shelf,
       'photos': <Object>[],
       'lines': [
         line('l1', 1, 'Xoài cát', 'B-XOAI', 2000, 2000),
         line('l2', 2, 'Cam sành', 'B-CAM', 1000, 1000),
+        line(
+          'l4',
+          3,
+          'Bưởi da xanh',
+          'B-BUOI',
+          6000,
+          6000,
+          type: 'PIECE_BY_WEIGHT',
+          units: 4,
+        ),
       ],
     };
     transfers['t2'] = {
@@ -95,8 +119,8 @@ class FakeInventory {
       'version': 1,
       'overdue': false,
       'note': 'Giao sáng',
-      'from_location': loc('w1', 'LANH', 'Kho lạnh'),
-      'to_location': loc('s1', 'KE', 'Kệ bán'),
+      'from_location': cold,
+      'to_location': shelf,
       'photos': <Object>[],
       'lines': [line('l3', 1, 'Nho xanh', 'B-NHO', 3000, null)],
     };
@@ -129,7 +153,9 @@ class FakeInventory {
     }
     if (m == 'POST' && p.startsWith('/v1/files/') && p.endsWith('/complete')) {
       completed.add(p.split('/')[3]);
-      return ok({'id': p.split('/')[3], 'status': 'READY'});
+      final rej = rejectNext;
+      rejectNext = false;
+      return ok({'id': p.split('/')[3], 'status': rej ? 'REJECTED' : 'READY'});
     }
 
     // ───── điều chuyển
@@ -266,6 +292,7 @@ class FakeInventory {
         'reason': body!['reason_code'],
         'note': body['note'],
         'stocktake': null,
+        'created_by': {'id': 'u1', 'name': 'Nhân viên'},
         'photos': <Object>[],
         'lines': [
           for (final l in (body['lines'] as List).cast<Map<String, dynamic>>())
@@ -319,6 +346,9 @@ class FakeInventory {
           );
         }
         s['status'] = 'PENDING_APPROVAL';
+      } else if (m == 'DELETE' && rest.startsWith('/lines/')) {
+        final id = rest.split('/').last;
+        (s['lines'] as List).removeWhere((x) => (x as Map)['id'] == id);
       } else if (rest == '/lines' && m == 'POST') {
         (s['lines'] as List).add({
           'id': 'sl-x${(s['lines'] as List).length}',
@@ -418,7 +448,8 @@ void main() {
       final c = await home(t);
       await tap(t, const Key('open_transfers'));
       expect(find.byKey(const Key('tr_item_DC-1')), findsOneWidget);
-      expect(find.byKey(const Key('tr_item_DC-2')), findsOneWidget);
+      // phiếu đang soạn có nơi xuất ở kho ⇒ máy cửa hàng không thấy (không có việc ở đây)
+      expect(find.byKey(const Key('tr_item_DC-2')), findsNothing);
       await tap(t, const Key('tr_item_DC-1'));
       expect(find.text('Phiếu DC-1 — Đang vận chuyển'), findsOneWidget);
 
@@ -426,6 +457,10 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const Key('tr_over_1')), findsOneWidget);
       expect(find.byKey(const Key('tr_over_2')), findsNothing);
+      // bưởi (cân theo quả): chỉ cân lại gam, bỏ trống số quả ⇒ số quả = đã xuất, không báo lệch
+      await t.enterText(find.byKey(const Key('tr_recv_g_3')), '5900');
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('tr_over_3')), findsNothing);
       // chưa có lý do ⇒ máy chủ từ chối, phiếu không đổi
       await tap(t, const Key('tr_receive'));
       await tap(t, const Key('tr_receive_yes'));
@@ -488,6 +523,11 @@ void main() {
         'received_g': 1000,
         'received_units': 0,
       });
+      expect(sent[2], {
+        'line_id': 'l4',
+        'received_g': 5900,
+        'received_units': 4,
+      });
       expect(find.byKey(const Key('tr_recv_g_1')), findsNothing);
 
       await tap(t, const Key('tr_close'));
@@ -497,10 +537,13 @@ void main() {
   );
 
   testWidgets(
-    'kho soạn hàng: ghi lượng xuất thực tế ⇒ xuất (hỏi lại); người khác vừa sửa ⇒ tải lại + báo',
+    'kho soạn hàng: ghi lượng xuất thực tế ⇒ xuất (hỏi lại); người khác vừa sửa ⇒ tải lại; gõ mà chưa ghi ⇒ chặn xuất',
     (t) async {
+      fake.warehouseId = 'wh1';
       final c = await home(t);
       await tap(t, const Key('open_transfers'));
+      // phiếu đang vận chuyển về cửa hàng ⇒ máy kho không thấy
+      expect(find.byKey(const Key('tr_item_DC-1')), findsNothing);
       await tap(t, const Key('tr_item_DC-2'));
       expect(find.text('Ghi chú: Giao sáng'), findsOneWidget);
       await tap(t, const Key('tr_ship_save_1'));
@@ -509,9 +552,22 @@ void main() {
       inv.transfers['t2']!['version'] = 2; // người khác vừa sửa phiếu
       await tap(t, const Key('tr_ship_save_1'));
       expect(find.textContaining('đã tải lại phiếu'), findsOneWidget);
-      await t.enterText(find.byKey(const Key('tr_ship_g_1')), '2950');
+      // "1.5" không đoán là 15 hay 1,5 ⇒ báo
+      await t.enterText(find.byKey(const Key('tr_ship_g_1')), '1.5');
+      await tap(t, const Key('tr_ship_save_1'));
+      expect(find.textContaining('chỉ ghi số nguyên'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('tr_ship_g_1')), '2.950');
       await tap(t, const Key('tr_ship_save_1'));
       expect(find.text('Đã ghi lượng xuất dòng 1'), findsOneWidget);
+      // gõ số mới mà chưa bấm ghi ⇒ không cho xuất (máy chủ sẽ dùng số cũ)
+      await t.enterText(find.byKey(const Key('tr_ship_g_1')), '3000');
+      await tap(t, const Key('tr_ship'));
+      expect(
+        find.textContaining('Dòng 1: lượng xuất đã gõ chưa ghi'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('tr_ship_yes')), findsNothing);
+      await t.enterText(find.byKey(const Key('tr_ship_g_1')), '2950');
       expect(inv.bodies['PATCH /v1/admin/transfers/t2/lines/l3'], {
         'version': 2,
         'line': {'shipped_g': 2950},
@@ -576,6 +632,55 @@ void main() {
   );
 
   testWidgets(
+    'phiếu hủy tạm: thêm dòng, xóa dòng, xóa phiếu; phiếu của người khác chỉ xem',
+    (t) async {
+      final c = await home(t);
+      await tap(t, const Key('open_spoilages'));
+      await t.enterText(find.byKey(const Key('bp_q')), 'xoai');
+      await tap(t, const Key('bp_search'));
+      await t.enterText(find.byKey(const Key('bp_g')), '400');
+      await tap(t, const Key('bp_submit'));
+      // chỉ một dòng ⇒ không xóa được dòng cuối
+      expect(
+        t.widget<IconButton>(find.byKey(const Key('sp_del_1'))).onPressed,
+        isNull,
+      );
+      await t.enterText(find.byKey(const Key('bp_q')), 'xoai');
+      await tap(t, const Key('bp_search'));
+      await t.enterText(find.byKey(const Key('bp_g')), '1.200');
+      await tap(t, const Key('bp_submit'));
+      expect(find.text('Đã thêm dòng'), findsOneWidget);
+      expect(inv.bodies['POST /v1/admin/spoilages/sp1/lines'], {
+        'version': 0,
+        'batch_id': 'b9',
+        'qty_g': 1200,
+      });
+      expect(find.byKey(const Key('sp_line_2')), findsOneWidget);
+      await tap(t, const Key('sp_del_1'));
+      expect(find.text('Đã xóa dòng 1'), findsOneWidget);
+
+      // người khác lập ⇒ chỉ xem, không có nút sửa / gửi
+      inv.spoilages['sp1']!['created_by'] = {'id': 'u9', 'name': 'Người khác'};
+      await t.pageBack();
+      await t.pumpAndSettle();
+      await tap(t, const Key('sp_item_PH-1'));
+      expect(find.byKey(const Key('sp_readonly')), findsOneWidget);
+      expect(find.byKey(const Key('sp_submit')), findsNothing);
+      expect(find.byKey(const Key('sp_photo_all')), findsNothing);
+      inv.spoilages['sp1']!['created_by'] = {'id': 'u1', 'name': 'Nhân viên'};
+      await t.pageBack();
+      await t.pumpAndSettle();
+
+      await tap(t, const Key('sp_item_PH-1'));
+      await tap(t, const Key('sp_remove'));
+      await tap(t, const Key('sp_remove_yes'));
+      expect(inv.spoilages, isEmpty);
+      expect(find.text('Không có phiếu tạm'), findsOneWidget);
+      await done(t, c);
+    },
+  );
+
+  testWidgets(
     'máy không có camera ⇒ báo dùng máy tính bảng; kho file từ chối ⇒ báo, không gắn ảnh',
     (t) async {
       final c = await home(t);
@@ -593,8 +698,17 @@ void main() {
       expect(find.textContaining('Kho file từ chối ảnh'), findsOneWidget);
       expect(inv.completed, isEmpty);
       expect(find.text('Ảnh đã gắn: 0'), findsOneWidget);
-      // ảnh không phải JPEG ⇒ không xin chỗ tải
+      // máy chủ đối chiếu lại thấy lệch ⇒ REJECTED ⇒ báo chụp lại, không gắn
       fake.uploadStatus = 200;
+      inv.rejectNext = true;
+      await tap(t, const Key('tr_photo_all'));
+      expect(
+        find.textContaining('Máy chủ không nhận ảnh vừa tải'),
+        findsOneWidget,
+      );
+      expect(inv.requests.where((r) => r.endsWith('/t1/photos')), isEmpty);
+      expect(find.text('Ảnh đã gắn: 0'), findsOneWidget);
+      // ảnh không phải định dạng ảnh chụp ⇒ không xin chỗ tải
       capture = () async =>
           CapturedPhoto(Uint8List.fromList([1, 2, 3, 4]), DateTime.now());
       final before = inv.presigns.length;

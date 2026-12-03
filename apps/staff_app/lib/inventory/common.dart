@@ -27,12 +27,14 @@ String locName(Object? l) {
   return '${l['code']} — ${l['name']}';
 }
 
-/// số nguyên không âm trong ô nhập; trống ⇒ null; sai ⇒ ném FormatException
+/// số nguyên không âm trong ô nhập (cho phép dấu chấm phân cách hàng nghìn đúng dạng: "2.950", "1.250.000"); trống ⇒ null;
+/// sai (kể cả "1.5" — không đoán là 15 hay 1,5) ⇒ ném FormatException
 int? intField(TextEditingController t) {
-  final s = t.text.trim().replaceAll(' ', '').replaceAll('.', '');
+  var s = t.text.trim().replaceAll(' ', '');
+  if (RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(s)) s = s.replaceAll('.', '');
   if (s.isEmpty) return null;
-  final v = int.tryParse(s);
-  if (v == null || v < 0) {
+  final v = RegExp(r'^\d+$').hasMatch(s) ? int.tryParse(s) : null;
+  if (v == null) {
     throw const FormatException(
       'Khối lượng / số đơn vị chỉ ghi số nguyên không âm',
     );

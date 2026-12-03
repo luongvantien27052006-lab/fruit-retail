@@ -476,7 +476,11 @@ class _SpoilageScreenState extends DocState<SpoilageScreen> {
   Widget build(BuildContext context) {
     final d = doc;
     final status = d?['status'] as String?;
-    final draft = status == 'DRAFT';
+    // máy chủ chỉ cho NGƯỜI TẠO sửa phiếu tạm; phiếu sinh từ kiểm kê không thêm / bớt dòng ở đây
+    final draft =
+        status == 'DRAFT' &&
+        d?['stocktake'] == null &&
+        (d?['created_by'] as Map?)?['id'] == c.session?.staff.userId;
     final photos = ((d?['photos'] as List?) ?? const [])
         .cast<Map<String, dynamic>>();
     return Scaffold(
@@ -500,6 +504,11 @@ class _SpoilageScreenState extends DocState<SpoilageScreen> {
                   if (d['stocktake'] != null)
                     Text(
                       'Sinh từ phiếu kiểm kê ${(d['stocktake'] as Map)['code']}',
+                    ),
+                  if (status == 'DRAFT' && !draft)
+                    const Text(
+                      'Phiếu tạm này chỉ người lập sửa / gửi được (phiếu từ kiểm kê: sửa ở màn kiểm kê)',
+                      key: Key('sp_readonly'),
                     ),
                   Messages(prefix: 'sp', error: error, notice: notice),
                   const SizedBox(height: 8),

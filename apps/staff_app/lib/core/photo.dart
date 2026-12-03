@@ -66,7 +66,7 @@ Future<String> uploadPhoto({
     throw ApiException(
       0,
       'INVALID_REQUEST',
-      'Ảnh chụp không đúng định dạng JPEG — chụp lại',
+      'Ảnh chụp không đúng định dạng ảnh — chụp lại',
     );
   }
   if (b.length > maxPhotoBytes) {
@@ -88,6 +88,18 @@ Future<String> uploadPhoto({
   };
   await api.putSigned(p['upload_url'] as String, headers, b);
   final id = p['id'] as String;
-  await call('POST', '/files/$id/complete', const <String, Object>{});
+  final done = await call(
+    'POST',
+    '/files/$id/complete',
+    const <String, Object>{},
+  );
+  // máy chủ đối chiếu lại kích thước / mã băm / định dạng — lệch ⇒ REJECTED (vẫn trả 200)
+  if (done['status'] != 'READY') {
+    throw ApiException(
+      0,
+      'UPLOAD_REJECTED',
+      'Máy chủ không nhận ảnh vừa tải (ảnh hỏng khi truyền) — chụp lại',
+    );
+  }
   return id;
 }

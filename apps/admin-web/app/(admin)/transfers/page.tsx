@@ -278,11 +278,10 @@ function TransferDetail({
     for (const l of t.lines) {
       const q = qtyFields(f, `g_${l.id}`, `u_${l.id}`, 'received');
       if (typeof q === 'string') return a.setErr(q);
-      // để trống cả hai ô ⇒ nhận đúng lượng đã xuất (máy chủ coi trường thiếu là 0)
-      if (!Object.keys(q).length) {
-        q.received_g = l.shipped_g ?? 0;
-        q.received_units = l.shipped_units ?? 0;
-      }
+      // TỪNG ô để trống ⇒ nhận đúng lượng đã xuất của chiều đó (máy chủ coi trường thiếu là 0 — hàng cân theo quả chỉ ghi
+      // gam mà bỏ số quả sẽ thành mất hết số quả)
+      q.received_g ??= l.shipped_g ?? 0;
+      q.received_units ??= l.shipped_units ?? 0;
       const reason = String(f.get(`r_${l.id}`) ?? '').trim();
       lines.push({ line_id: l.id, ...q, ...(reason ? { variance_reason: reason } : {}) });
     }
@@ -407,8 +406,8 @@ function TransferDetail({
         {t.status === 'IN_TRANSIT' && (
           <>
             <p className="muted">
-              Để trống ô nhận ⇒ nhận đúng lượng đã xuất. Dòng lệch trên 10% cần lý do và ít nhất một ảnh chụp bằng ứng
-              dụng nhân viên (của dòng đó hoặc cả phiếu).
+              Ô nhận để trống (gam hoặc số đơn vị) ⇒ nhận đúng lượng đã xuất của ô đó. Dòng lệch trên 10% cần lý do và
+              ít nhất một ảnh chụp bằng ứng dụng nhân viên (của dòng đó hoặc cả phiếu).
             </p>
             <button type="submit" disabled={a.busy}>
               Ghi nhận nhận hàng

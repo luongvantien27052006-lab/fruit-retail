@@ -90,14 +90,18 @@ export class StockService {
       const [loc, batch] = q.after.split('.');
       conds.push(Prisma.sql`(s.location_id, s.batch_id) > (${loc}::uuid, ${batch}::uuid)`);
     }
+    // không có quyền xem giá ⇒ không tính giá trị (đỡ truy vấn con)
+    const valueSql = seePrice
+      ? Prisma.sql`(SELECT COALESCE(SUM(m.cost_amount), 0) FROM core.stock_movements m
+               WHERE m.batch_id = s.batch_id AND m.location_id = s.location_id
+                 AND m.movement_type <> 'COST_EXPENSE')::bigint`
+      : Prisma.sql`NULL::bigint`;
     const rows = await this.txHost.tx.$queryRaw<Row[]>`
       SELECT s.location_id, l.code AS location_code, l.name AS location_name, l.type::text AS location_type,
              l.store_id, l.warehouse_id, s.batch_id, b.code AS batch_code, b.status::text AS batch_status,
              b.expiry_date, b.invoice_amount IS NOT NULL AS priced, s.sku_id, k.sku_code, k.name AS sku_name,
              k.sale_unit_type::text AS sale_unit_type, s.on_hand_g, s.on_hand_units,
-             (SELECT COALESCE(SUM(m.cost_amount), 0) FROM core.stock_movements m
-               WHERE m.batch_id = s.batch_id AND m.location_id = s.location_id
-                 AND m.movement_type <> 'COST_EXPENSE')::bigint AS value
+             ${valueSql} AS value
         FROM core.stock_balances s
         JOIN core.locations l ON l.id = s.location_id
         JOIN core.inventory_batches b ON b.id = s.batch_id

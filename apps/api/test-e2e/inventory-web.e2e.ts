@@ -244,7 +244,9 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
     await row.waitFor();
     expect(await row.innerText()).toContain('Hỏng / thối');
     await row.locator('button:has-text("Mở")').click();
-    await page.locator('li:has-text("Ảnh 1") button:has-text("Xem ảnh")').waitFor();
+    // tải ảnh đi qua đường THEO PHIẾU (BFF → API); môi trường kiểm thử chưa cấu hình kho file ⇒ báo lỗi đó (đã qua kiểm quyền)
+    await page.locator('li:has-text("Ảnh 1") button:has-text("Tải ảnh")').click();
+    await page.locator('.error:has-text("Chưa cấu hình lưu trữ file")').waitFor();
     await page.locator('button:has-text("Duyệt")').click();
     await page.locator('.notice:has-text("Đã duyệt phiếu hủy")').waitFor();
     await page
@@ -259,7 +261,7 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
     const f = page.locator('form[aria-label="Lập phiếu dùng nội bộ"]');
     await pickLocation(f, '', storeOwner, 'KE — Kệ bán');
     await f.locator('label:has-text("Mục đích") select').selectOption({ label: 'Trưng bày / trang trí' });
-    await f.locator('label:has-text("Tìm mã lô") input').fill(batchCode);
+    await f.locator('label:has-text("Tìm lô có tồn") input').fill(batchCode);
     await f.locator('button:has-text("Tìm")').click();
     await f.locator(`label:has-text("Lô") select option:has-text("${batchCode}")`).waitFor({ state: 'attached' });
     await f.locator('label:has-text("Lô") select').selectOption({ index: 1 });

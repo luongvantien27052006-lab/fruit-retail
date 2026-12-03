@@ -358,6 +358,20 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     return ok(await c.post(`/admin/spoilages/${s.id}/photos`, { version: s.version, file_id: await photo(c.userId) }));
   }
 
+  it('xem ảnh theo chứng từ: người duyệt (không phải người chụp) qua kiểm quyền; cửa hàng khác / ảnh không gắn phiếu ⇒ 404', async () => {
+    const plum = await sku('Mận');
+    const b = await stock(plum, 1000, 40000);
+    const s = await draft(sm, b, 100);
+    const fileId = s.photos[0]?.file_id as string;
+    const url = (c: Client, f = fileId) => c.get(`/admin/spoilages/${s.id}/photos/${f}/download-url`);
+    // môi trường kiểm thử không cấu hình kho file ⇒ đã qua kiểm quyền + liên kết thì dừng ở 503 (ký đường dẫn không cần mạng)
+    expect(err(await url(sm2))).toEqual([503, 'CONFIGURATION_NOT_READY']);
+    expect(err(await url(e.master))).toEqual([503, 'CONFIGURATION_NOT_READY']);
+    const outsider = await e.storeManager();
+    expect(err(await url(outsider))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect(err(await url(sm2, await photo(sm.userId)))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+  });
+
   it('bốn mắt: người duyệt không sửa / gắn ảnh / gửi phiếu của người khác; lập phiếu không dò được tồn (vượt tồn chỉ chặn lúc duyệt)', async () => {
     const kiwi = await sku('Kiwi');
     const b = await stock(kiwi, 2000, 50000);

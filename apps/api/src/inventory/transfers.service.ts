@@ -11,7 +11,8 @@ import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
 import type { Prisma } from '../generated/prisma/client';
 import { nextCodes, vnDay } from '../common/stock-db';
-import { assertEvidencePhoto, MAX_PHOTOS } from './evidence-photo';
+import type { ObjectStorage } from '../infra/object-storage.service';
+import { assertEvidencePhoto, evidenceDownloadUrl, MAX_PHOTOS } from './evidence-photo';
 import { batchValue, roundDiv } from './valuation';
 import { lockBatches, type MovementInput, postMovements, suggestFefo, usableFor } from './stock-ledger';
 
@@ -175,6 +176,16 @@ export class TransfersService {
     const r = await this.tx.transfer.findUnique({ where: { id }, include: INCLUDE });
     if (!r || !(await this.canRead(r))) throw notFound();
     return this.wire(r, await this.photos(r));
+  }
+
+  /** đường dẫn tải ảnh lệch gắn trên phiếu (người đọc được phiếu ở nơi xuất / nơi nhận, Master) */
+  async photoUrl(id: string, fileId: string, storage: ObjectStorage) {
+    const r = await this.tx.transfer.findUnique({ where: { id }, include: INCLUDE });
+    if (!r || !(await this.canRead(r))) throw notFound();
+    return evidenceDownloadUrl(this.tx, storage, fileId, [
+      { ownerType: 'transfer', ownerIds: [r.id] },
+      { ownerType: 'transfer_line', ownerIds: r.lines.map((l) => l.id) },
+    ]);
   }
 
   // ───────────────────────────── phiếu tạm ─────────────────────────────

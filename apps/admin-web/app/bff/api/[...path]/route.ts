@@ -17,8 +17,6 @@ const RULES: { methods: ReadonlySet<string>; re: RegExp }[] = [
   { methods: new Set(['DELETE']), re: new RegExp(`^/auth/sessions/${UUID}$`) },
   { methods: new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']), re: new RegExp(`^/admin(/${SEG})+$`) },
   { methods: new Set(['GET']), re: new RegExp(`^/viewer(/${SEG})+$`) },
-  // xem ảnh chứng từ kho (đường dẫn tải 60 giây — API kiểm quyền theo người tải lên / Master) — CP06 lát 7
-  { methods: new Set(['GET']), re: new RegExp(`^/files/${UUID}/download-url$`) },
   { methods: new Set(['POST']), re: new RegExp(`^/viewer/notifications/${UUID}/read$`) },
 ];
 

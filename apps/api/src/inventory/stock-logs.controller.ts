@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { MasterOnly, RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { optText, text, uuid } from '../org/org-fields';
+import { ObjectStorage } from '../infra/object-storage.service';
 import { InternalUsesService } from './internal-uses.service';
 import { SpoilagesService } from './spoilages.service';
 import type { StockLogsBase } from './stock-logs.base';
@@ -62,7 +63,10 @@ const UseUpdate = z
 /** các thao tác chung của phiếu hủy / phiếu dùng nội bộ — `create` / `update` ở lớp con (thân yêu cầu khác nhau) */
 function logController<S extends StockLogsBase>(svc: Type<S>, create: string, approve: string) {
   class LogController {
-    constructor(readonly s: S) {}
+    constructor(
+      readonly s: S,
+      readonly storage: ObjectStorage,
+    ) {}
 
     @RequirePermission(create)
     @Get()
@@ -116,6 +120,13 @@ function logController<S extends StockLogsBase>(svc: Type<S>, create: string, ap
       return this.s.attachPhoto(id, b.version, b.file_id, b.line_id);
     }
 
+    /** tải ảnh gắn trên phiếu — quyền đọc phiếu (người lập / người duyệt ở vị trí, Master) */
+    @RequirePermission(create)
+    @Get(':id/photos/:file_id/download-url')
+    photoUrl(@Param('id', Id) id: string, @Param('file_id', Id) fileId: string) {
+      return this.s.photoUrl(id, fileId, this.storage);
+    }
+
     @RequirePermission(create)
     @Delete(':id/photos/:file_id')
     detachPhoto(
@@ -156,7 +167,7 @@ function logController<S extends StockLogsBase>(svc: Type<S>, create: string, ap
     }
   }
   // tham số hàm dựng cho Nest (lớp sinh trong hàm không có metadata kiểu của TypeScript)
-  Reflect.defineMetadata('design:paramtypes', [svc], LogController);
+  Reflect.defineMetadata('design:paramtypes', [svc, ObjectStorage], LogController);
   return LogController;
 }
 

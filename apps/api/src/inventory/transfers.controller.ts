@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { flag, optText, text, uuid } from '../org/org-fields';
+import { ObjectStorage } from '../infra/object-storage.service';
 import { TransfersService } from './transfers.service';
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
@@ -86,7 +87,10 @@ const Id = new ZodPipe(uuid);
  */
 @Controller('admin/transfers')
 export class TransfersController {
-  constructor(private readonly transfers: TransfersService) {}
+  constructor(
+    private readonly transfers: TransfersService,
+    private readonly storage: ObjectStorage,
+  ) {}
 
   @RequirePermission('transfer:create')
   @Get()
@@ -171,6 +175,13 @@ export class TransfersController {
   @Post(':id/photos')
   attachPhoto(@Param('id', Id) id: string, @Body(new ZodPipe(Photo)) b: z.infer<typeof Photo>) {
     return this.transfers.attachPhoto(id, b.version, b.file_id, b.line_id);
+  }
+
+  /** tải ảnh lệch gắn trên phiếu — quyền đọc phiếu (như GET chi tiết) */
+  @RequirePermission('transfer:create')
+  @Get(':id/photos/:file_id/download-url')
+  photoUrl(@Param('id', Id) id: string, @Param('file_id', Id) fileId: string) {
+    return this.transfers.photoUrl(id, fileId, this.storage);
   }
 
   @RequirePermission('transfer:receive')

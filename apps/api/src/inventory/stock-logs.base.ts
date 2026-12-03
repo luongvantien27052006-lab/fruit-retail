@@ -10,7 +10,8 @@ import type { RequestStore } from '../common/request-context';
 import { ScopeService } from '../common/scope.service';
 import { nextCodes, vnDay } from '../common/stock-db';
 import { Prisma } from '../generated/prisma/client';
-import { assertEvidencePhoto, MAX_PHOTOS } from './evidence-photo';
+import type { ObjectStorage } from '../infra/object-storage.service';
+import { assertEvidencePhoto, evidenceDownloadUrl, MAX_PHOTOS } from './evidence-photo';
 import { lockBatches, type MovementInput, postMovements } from './stock-ledger';
 import { batchValue } from './valuation';
 
@@ -230,6 +231,16 @@ export abstract class StockLogsBase {
     const r = await this.loadRow(id);
     if (!r || !(await this.canRead(r.location))) throw this.notFound();
     return this.wire(r, true);
+  }
+
+  /** đường dẫn tải ảnh gắn trên phiếu (người đọc được phiếu — kể cả người duyệt xem ảnh nhân viên chụp) */
+  async photoUrl(id: string, fileId: string, storage: ObjectStorage) {
+    const r = await this.loadRow(id);
+    if (!r || !(await this.canRead(r.location))) throw this.notFound();
+    return evidenceDownloadUrl(this.tx, storage, fileId, [
+      { ownerType: this.kind.logOwner, ownerIds: [r.id] },
+      ...(this.kind.lineOwner ? [{ ownerType: this.kind.lineOwner, ownerIds: r.lines.map((l) => l.id) }] : []),
+    ]);
   }
 
   // ───────────────────────────── phiếu tạm ─────────────────────────────

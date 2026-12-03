@@ -67,7 +67,7 @@ export function LocationPicker({
     <>
       <label>
         {label ? `${label}: kho / cửa hàng` : 'Kho / cửa hàng'}
-        <select value={owner} onChange={(e) => setOwner(e.target.value)} required={!optional}>
+        <select name={`${name}__owner`} value={owner} onChange={(e) => setOwner(e.target.value)} required={!optional}>
           <option value="">{optional ? '— tất cả —' : '— chọn —'}</option>
           {owners.map((o) => (
             <option key={o.key} value={o.key}>

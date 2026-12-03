@@ -123,7 +123,8 @@ export interface Stocktake {
   completed_at: string | null;
   cancelled_at: string | null;
   cancel_reason: string | null;
-  summary: { all: number; matched: number; variance: number; uncounted: number };
+  /** đếm mù (không thấy tồn sổ) ⇒ khớp / lệch là null */
+  summary: { all: number; matched: number | null; variance: number | null; uncounted: number };
   spoilages: { id: string; code: string; status: ApprovalStatus }[];
   lines?: StocktakeLine[];
 }

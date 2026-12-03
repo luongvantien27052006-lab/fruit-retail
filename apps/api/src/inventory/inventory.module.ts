@@ -14,7 +14,13 @@ import { TransfersService } from './transfers.service';
 
 /** Sổ kho: điều chuyển, kiểm kê, hủy hàng, dùng nội bộ (CP06). Lõi trừ kho dùng chung ở `stock-ledger.ts`. */
 @Module({
-  controllers: [StockController, TransfersController, StocktakesController, SpoilagesController, InternalUsesController],
+  controllers: [
+    StockController,
+    TransfersController,
+    StocktakesController,
+    SpoilagesController,
+    InternalUsesController,
+  ],
   providers: [
     StockService,
     TransfersService,

@@ -46,6 +46,9 @@ export default function StockPage() {
   function filter(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
+    // chỉ chọn kho / cửa hàng mà chưa chọn vị trí ⇒ không lọc gì — báo thay vì hiện tồn toàn chuỗi
+    if (f.get('location_id__owner') && !loc)
+      return a.setErr('Chọn vị trí trong kho / cửa hàng đã chọn, hoặc để trống cả hai để xem mọi vị trí');
     applied.current = {
       location: loc,
       q: String(f.get('q') ?? '').trim(),

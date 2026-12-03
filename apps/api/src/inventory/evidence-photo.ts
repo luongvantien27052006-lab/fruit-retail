@@ -1,5 +1,7 @@
 import { AppError } from '../common/errors';
 import type { Tx } from '../common/audit-outbox.service';
+import { DOWNLOAD_TTL_S, extOf } from '../files/files.service';
+import type { ObjectStorage } from '../infra/object-storage.service';
 
 /** ảnh phải chụp trong 48 giờ trước khi gắn (không dùng ảnh cũ) */
 export const PHOTO_MAX_AGE_MS = 48 * 3_600_000;
@@ -59,3 +61,33 @@ export async function assertEvidencePhoto(
 }
 
 const invalid = (message: string) => new AppError('INVALID_REQUEST', message, { field: 'file_id' });
+
+/**
+ * Đường dẫn tải ảnh THEO CHỨNG TỪ (CP06 lát 7 — review bảo mật lát 7): người đọc được chứng từ (người lập / người duyệt
+ * ở vị trí, Master) xem được ảnh gắn trên chính chứng từ đó, kể cả ảnh người khác chụp. Chỉ file đang gắn với chủ sở hữu
+ * được liệt kê (phiếu hoặc dòng của phiếu) — không dùng để tải file bất kỳ. Không nới `GET /files/{id}/download-url`
+ * chung (vẫn chỉ người tải lên / Master). Gọi SAU khi đã kiểm quyền đọc chứng từ.
+ */
+export async function evidenceDownloadUrl(
+  db: Db,
+  storage: ObjectStorage,
+  fileId: string,
+  owners: { ownerType: string; ownerIds: string[] }[],
+) {
+  const or = owners
+    .filter((o) => o.ownerIds.length)
+    .map((o) => ({ ownerType: o.ownerType, ownerId: { in: o.ownerIds } }));
+  const link = or.length
+    ? await db.fileLink.findFirst({
+        where: { fileId, OR: or },
+        select: { file: { select: { id: true, kind: true, mime: true, finalKey: true, status: true } } },
+      })
+    : null;
+  if (!link) throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy ảnh trên chứng từ', { field: 'file_id' });
+  const f = link.file;
+  if (f.status !== 'READY' || !f.finalKey)
+    throw new AppError('INVALID_STATE_TRANSITION', 'Ảnh chưa sẵn sàng', { field: 'file_id' });
+  if (!storage.configured) throw new AppError('CONFIGURATION_NOT_READY', 'Chưa cấu hình lưu trữ file');
+  const url = await storage.presignGet(f.finalKey, `${f.kind.toLowerCase()}-${f.id}.${extOf(f.mime)}`, DOWNLOAD_TTL_S);
+  return { url, expires_at: new Date(Date.now() + DOWNLOAD_TTL_S * 1000).toISOString() };
+}

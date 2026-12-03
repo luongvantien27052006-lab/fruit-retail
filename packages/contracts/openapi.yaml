@@ -5968,6 +5968,50 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/transfers/{id}/photos/{file_id}/download-url:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminTransfersIdPhotosFileIdDownloadUrl
+      tags: [inventory]
+      summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu điều chuyển'
+      description: >-
+        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+      x-permission: 'transfer:create'
+      x-spec-ref: '§5.10'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDownloadUrlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/transfers/{id}/photos/{file_id}:
     parameters:
       - name: id
@@ -6509,6 +6553,50 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/internal-uses/{id}/photos/{file_id}/download-url:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminInternalUsesIdPhotosFileIdDownloadUrl
+      tags: [inventory]
+      summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu dùng nội bộ'
+      description: >-
+        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+      x-permission: 'internal_use:create'
+      x-spec-ref: '§21.3.4'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDownloadUrlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -7149,6 +7237,50 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/spoilages/{id}/photos/{file_id}/download-url:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminSpoilagesIdPhotosFileIdDownloadUrl
+      tags: [inventory]
+      summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu hủy'
+      description: >-
+        Người đọc được phiếu (người lập / người duyệt ở vị trí, Master) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404. Không nới GET /files/{id}/download-url (vẫn chỉ người tải lên / Master).
+      x-permission: 'spoilage:create'
+      x-spec-ref: '§5.9'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDownloadUrlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':

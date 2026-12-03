@@ -184,6 +184,16 @@ describe('Điều chuyển (CP06 lát 3)', () => {
     expect(schemaErrors('Transfer', pic.body)).toEqual([]);
     const withPic = pic.body as Tr;
     expect(withPic.photos?.map((x) => x.line_id)).toEqual([b.id]);
+    // xem ảnh theo phiếu: Master qua kiểm quyền (503 = chưa cấu hình kho file trong môi trường kiểm thử); cửa hàng khác ⇒ 404
+    const fid = withPic.photos?.[0]?.file_id as string;
+    expect(err(await e.master.get(`/admin/transfers/${t.id}/photos/${fid}/download-url`))).toEqual([
+      503,
+      'CONFIGURATION_NOT_READY',
+    ]);
+    expect(err(await other.get(`/admin/transfers/${t.id}/photos/${fid}/download-url`))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
     // thiếu một dòng ⇒ chặn
     expect(
       err(

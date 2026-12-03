@@ -2,9 +2,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { bff } from '../lib/client/api';
 import { dt } from '../lib/client/format';
-import { APPROVAL_STATUS_VI, locLabel, qty, type ApprovalStatus, type StockLog } from '../lib/client/inventory';
-import { grams, intField, reloadOnConflict, vnd } from '../lib/client/purchasing';
-import type { Batch } from '../lib/client/types';
+import {
+  APPROVAL_STATUS_VI,
+  locLabel,
+  qty,
+  type ApprovalStatus,
+  type StockLog,
+  type StockRow,
+} from '../lib/client/inventory';
+import { intField, reloadOnConflict, vnd } from '../lib/client/purchasing';
 import { useAction } from '../lib/client/use-action';
 import { Alert } from './Alert';
 import { LocationPicker } from './LocationPicker';
@@ -37,6 +43,7 @@ export function StockLogPage({ kind }: { kind: StockLogKind }) {
   const [open, setOpen] = useState<StockLog | null>(null);
   const [rev, setRev] = useState(0);
   const seq = useRef(0);
+  const openSeq = useRef(0);
   const a = useAction();
 
   const load = useCallback(
@@ -143,7 +150,9 @@ export function StockLogPage({ kind }: { kind: StockLogKind }) {
                       aria-label={`Mở ${kind.noun} ${x.code}`}
                       onClick={() =>
                         void a.load(async () => {
-                          setOpen(await bff<StockLog>(`${kind.base}/${x.id}`));
+                          const my = ++openSeq.current; // bấm "Mở" liên tiếp ⇒ chỉ lấy phiếu bấm sau cùng
+                          const d = await bff<StockLog>(`${kind.base}/${x.id}`);
+                          if (my === openSeq.current) setOpen(d);
                         })
                       }
                     >
@@ -189,16 +198,20 @@ export function StockLogPage({ kind }: { kind: StockLogKind }) {
 
 function CreateForm({ kind, onCreated }: { kind: StockLogKind; onCreated: (x: StockLog) => void }) {
   const [bq, setBq] = useState('');
-  const [found, setFound] = useState<Batch[]>([]);
+  const [found, setFound] = useState<StockRow[]>([]);
+  const [loc, setLoc] = useState('');
   const [batch, setBatch] = useState('');
   const [reason, setReason] = useState('');
   const a = useAction();
 
   async function search() {
     const q = bq.trim();
-    if (!q) return;
     setBatch('');
-    setFound((await bff<{ items: Batch[] }>(`/api/admin/batches?q=${encodeURIComponent(q)}&limit=50`)).items);
+    if (!loc) return a.setErr('Chọn vị trí trước rồi tìm lô có tồn ở vị trí đó');
+    // chỉ lô đang có tồn ở đúng vị trí đã chọn (không lập phiếu cho lô không có ở đó)
+    const p = new URLSearchParams({ location_id: loc, limit: '50' });
+    if (q) p.set('q', q);
+    setFound((await bff<{ items: StockRow[] }>(`/api/admin/stock?${p}`)).items);
   }
 
   function submit(e: FormEvent<HTMLFormElement>) {
@@ -232,7 +245,14 @@ function CreateForm({ kind, onCreated }: { kind: StockLogKind; onCreated: (x: St
       <h2>Lập {kind.noun}</h2>
       <Alert text={a.err} />
       <div className="grid">
-        <LocationPicker name="location_id" />
+        <LocationPicker
+          name="location_id"
+          onChange={(id) => {
+            setLoc(id);
+            setFound([]);
+            setBatch('');
+          }}
+        />
         <label>
           {kind.reasonLabel}
           <select value={reason} onChange={(e) => setReason(e.target.value)} required>
@@ -257,8 +277,9 @@ function CreateForm({ kind, onCreated }: { kind: StockLogKind; onCreated: (x: St
       </div>
       <div className="row">
         <label className="grow">
-          Tìm mã lô
+          Tìm lô có tồn ở vị trí (mã lô, mã hoặc tên mặt hàng — để trống để xem tất cả)
           <input
+            maxLength={64}
             value={bq}
             onChange={(e) => setBq(e.target.value)}
             onKeyDown={(e) => {
@@ -277,8 +298,8 @@ function CreateForm({ kind, onCreated }: { kind: StockLogKind; onCreated: (x: St
           <select value={batch} onChange={(e) => setBatch(e.target.value)}>
             <option value="">— chọn —</option>
             {found.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.code} — {b.sku.name} ({grams(b.qty_in_g)})
+              <option key={b.batch.id} value={b.batch.id}>
+                {b.batch.code} — {b.sku.name} (tồn {qty(b.on_hand_g, b.on_hand_units)})
               </option>
             ))}
           </select>
@@ -383,7 +404,7 @@ function LogDetail({
         <strong>{r.total_value === null ? 'chưa tính (lô chờ giá hoặc chưa gửi)' : vnd(r.total_value)}</strong>
       </p>
       <h3>Ảnh</h3>
-      <PhotoList photos={r.photos} lineLabel={lineLabel} />
+      <PhotoList photos={r.photos} base={`${kind.base}/${r.id}/photos`} lineLabel={lineLabel} />
 
       <div className="row mt12">
         {r.status === 'DRAFT' && (

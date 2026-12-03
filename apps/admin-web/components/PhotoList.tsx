@@ -1,31 +1,41 @@
 'use client';
 import { useState } from 'react';
 import { bff, errorText } from '../lib/client/api';
-import { Alert } from './Alert';
 import { dt } from '../lib/client/format';
 import type { Photo } from '../lib/client/inventory';
+import { Alert } from './Alert';
 
 /**
- * Ảnh gắn trên chứng từ kho (CP06 lát 7): mỗi ảnh một nút "Xem ảnh" — xin đường dẫn tải 60 giây rồi mở ở thẻ mới. Mở thẻ
- * trống NGAY lúc bấm (trình duyệt chặn cửa sổ mở sau một lần chờ mạng), cắt `opener`, chỉ chuyển tới đường dẫn http(s).
+ * Ảnh gắn trên chứng từ kho (CP06 lát 7): mỗi ảnh một nút "Tải ảnh" — xin đường dẫn tải 60 giây THEO PHIẾU
+ * (`<base>/<file_id>/download-url` — người đọc được phiếu, kể cả người duyệt, xem được ảnh nhân viên chụp) rồi tải về
+ * (kho file trả kiểu tải xuống ⇒ trình duyệt lưu file, trang hiện tại giữ nguyên). Chỉ đi tới đường dẫn http(s).
  */
-export function PhotoList({ photos, lineLabel }: { photos: Photo[]; lineLabel?: (lineId: string) => string }) {
+export function PhotoList({
+  photos,
+  base,
+  lineLabel,
+}: {
+  photos: Photo[];
+  /** ví dụ "/api/admin/spoilages/<id>/photos" */
+  base: string;
+  lineLabel?: (lineId: string) => string;
+}) {
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
   if (!photos.length) return <p className="muted">Chưa có ảnh</p>;
 
-  async function open(fileId: string) {
+  async function download(fileId: string) {
     setErr('');
-    const w = window.open('about:blank', '_blank');
-    if (w) w.opener = null;
+    setBusy(true);
     try {
-      const r = await bff<{ url: string }>(`/api/files/${fileId}/download-url`);
+      const r = await bff<{ url: string }>(`${base}/${fileId}/download-url`);
       const u = new URL(r.url);
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('Đường dẫn ảnh không hợp lệ');
-      if (w) w.location.href = u.toString();
-      else setErr('Trình duyệt chặn mở thẻ mới — cho phép cửa sổ bật lên rồi bấm lại');
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return setErr('Đường dẫn ảnh không hợp lệ');
+      window.location.assign(u.toString());
     } catch (x) {
-      w?.close();
       setErr(errorText(x));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -38,8 +48,8 @@ export function PhotoList({ photos, lineLabel }: { photos: Photo[]; lineLabel?: 
             Ảnh {i + 1}
             {p.line_id ? ` (dòng ${lineLabel?.(p.line_id) ?? 'của phiếu'})` : ' (cả phiếu)'} — chụp lúc{' '}
             {dt(p.captured_at)}{' '}
-            <button type="button" className="secondary" onClick={() => void open(p.file_id)}>
-              Xem ảnh
+            <button type="button" className="secondary" disabled={busy} onClick={() => void download(p.file_id)}>
+              Tải ảnh
             </button>
           </li>
         ))}

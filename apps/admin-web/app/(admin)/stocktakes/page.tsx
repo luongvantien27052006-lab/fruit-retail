@@ -41,6 +41,7 @@ export default function StocktakesPage() {
   const [open, setOpen] = useState<Stocktake | null>(null);
   const [rev, setRev] = useState(0);
   const seq = useRef(0);
+  const openSeq = useRef(0);
   const a = useAction();
 
   const load = useCallback(async (after?: string) => {
@@ -159,7 +160,9 @@ export default function StocktakesPage() {
                       aria-label={`Mở phiếu kiểm ${x.code}`}
                       onClick={() =>
                         void a.load(async () => {
-                          setOpen(await bff<Stocktake>(`${base}/${x.id}`));
+                          const my = ++openSeq.current; // bấm "Mở" liên tiếp ⇒ chỉ lấy phiếu bấm sau cùng
+                          const d = await bff<Stocktake>(`${base}/${x.id}`);
+                          if (my === openSeq.current) setOpen(d);
                         })
                       }
                     >
@@ -264,8 +267,9 @@ function StocktakeDetail({
         {s.cancel_reason ? ` · Lý do hủy: ${s.cancel_reason}` : ''}
       </p>
       <p className="muted">
-        Tổng {s.summary.all} dòng · khớp {s.summary.matched} · lệch {s.summary.variance} · chưa đếm{' '}
-        {s.summary.uncounted}
+        Tổng {s.summary.all} dòng · đã đếm {s.summary.all - s.summary.uncounted} · chưa đếm {s.summary.uncounted}
+        {s.summary.matched !== null && ` · khớp ${s.summary.matched}`}
+        {s.summary.variance !== null && ` · lệch ${s.summary.variance}`}
         {s.can_see_book && ` · giá trị lệch ${vnd(s.variance_value)} (${pct(s.variance_bp)})`}
       </p>
       {s.spoilages.length > 0 && (

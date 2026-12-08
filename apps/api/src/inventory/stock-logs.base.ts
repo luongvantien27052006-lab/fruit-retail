@@ -554,7 +554,8 @@ export abstract class StockLogsBase {
     if (!d.allowed)
       throw new AppError('ACTION_FORBIDDEN', 'Giá trị phiếu vượt hạn mức duyệt của bạn — chuyển Master duyệt', {
         reason: d.reason,
-        value: unknown ? null : amount.toString(),
+        // giá trị chia cho lượng ra giá nhập ⇒ chỉ trả khi được xem giá
+        value: unknown || !p.permissions.has('purchase_price:read') ? null : amount.toString(),
       });
     // dòng hạn mức đòi mã PIN / ghi chú lúc duyệt: chưa hỗ trợ ở đây ⇒ không cho duyệt (không bỏ qua yêu cầu)
     if (d.requiresPin || d.requiresNote)

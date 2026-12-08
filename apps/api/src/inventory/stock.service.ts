@@ -94,7 +94,11 @@ export class StockService {
     const conds: Prisma.Sql[] = [Prisma.sql`(${storeCond} OR ${whCond})`];
     if (q.location_id) conds.push(Prisma.sql`s.location_id = ${q.location_id}::uuid`);
     if (q.sku_id) conds.push(Prisma.sql`s.sku_id = ${q.sku_id}::uuid`);
-    if (!q.include_zero) conds.push(Prisma.sql`(s.on_hand_g <> 0 OR s.on_hand_units <> 0)`);
+    // lô đang trên phiếu kiểm mù mở: luôn liệt kê (kể cả tồn 0) để việc ẩn / hiện dòng không lộ sổ
+    const blindOpen = Prisma.sql`EXISTS (SELECT 1 FROM core.stocktake_lines tl JOIN core.stocktakes t ON t.id = tl.stocktake_id
+                      WHERE tl.batch_id = s.batch_id AND t.location_id = s.location_id AND t.blind
+                        AND t.status IN ('DRAFT', 'PENDING_APPROVAL'))`;
+    if (!q.include_zero) conds.push(Prisma.sql`(s.on_hand_g <> 0 OR s.on_hand_units <> 0 OR ${blindOpen})`);
     if (q.q) {
       const like = `%${escapeLike(q.q)}%`;
       conds.push(Prisma.sql`(b.code ILIKE ${like} OR k.sku_code ILIKE ${like} OR k.name ILIKE ${like})`);
@@ -115,9 +119,7 @@ export class StockService {
              b.expiry_date, b.invoice_amount IS NOT NULL AS priced, s.sku_id, k.sku_code, k.name AS sku_name,
              k.sale_unit_type::text AS sale_unit_type, s.on_hand_g, s.on_hand_units,
              ${valueSql} AS value,
-             EXISTS (SELECT 1 FROM core.stocktake_lines tl JOIN core.stocktakes t ON t.id = tl.stocktake_id
-                      WHERE tl.batch_id = s.batch_id AND t.location_id = s.location_id AND t.blind
-                        AND t.status IN ('DRAFT', 'PENDING_APPROVAL')) AS blind_open
+             ${blindOpen} AS blind_open
         FROM core.stock_balances s
         JOIN core.locations l ON l.id = s.location_id
         JOIN core.inventory_batches b ON b.id = s.batch_id
@@ -131,20 +133,20 @@ export class StockService {
       items: page.map((r) => {
         const hide = r.blind_open && !seesBook(r);
         return {
-        location: {
-          id: r.location_id,
-          code: r.location_code,
-          name: r.location_name,
-          type: r.location_type,
-          store_id: r.store_id,
-          warehouse_id: r.warehouse_id,
-        },
-        batch: { id: r.batch_id, code: r.batch_code, status: r.batch_status, expiry_date: day(r.expiry_date) },
-        sku: { id: r.sku_id, sku_code: r.sku_code, name: r.sku_name, sale_unit_type: r.sale_unit_type },
-        on_hand_g: hide ? null : Number(r.on_hand_g),
-        on_hand_units: hide ? null : r.on_hand_units,
-        blind_count: hide,
-        ...(seePrice ? { value: hide || !r.priced ? null : Number(r.value ?? 0n) } : {}),
+          location: {
+            id: r.location_id,
+            code: r.location_code,
+            name: r.location_name,
+            type: r.location_type,
+            store_id: r.store_id,
+            warehouse_id: r.warehouse_id,
+          },
+          batch: { id: r.batch_id, code: r.batch_code, status: r.batch_status, expiry_date: day(r.expiry_date) },
+          sku: { id: r.sku_id, sku_code: r.sku_code, name: r.sku_name, sale_unit_type: r.sale_unit_type },
+          on_hand_g: hide ? null : Number(r.on_hand_g),
+          on_hand_units: hide ? null : r.on_hand_units,
+          blind_count: hide,
+          ...(seePrice ? { value: hide || !r.priced ? null : Number(r.value ?? 0n) } : {}),
         };
       }),
       next_after: rows.length > q.limit && last ? `${last.location_id}.${last.batch_id}` : null,

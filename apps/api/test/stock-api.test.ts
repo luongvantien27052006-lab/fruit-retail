@@ -147,6 +147,16 @@ describe('Tồn kho (CP06 lát 7)', () => {
     expect(byCode.items.every((x) => x.on_hand_g === null)).toBe(true);
     expect(await row(sm)).toMatchObject({ on_hand_g: 1500, blind_count: false }); // cửa hàng trưởng duyệt được
     expect(await row(e.master)).toMatchObject({ on_hand_g: 1500, blind_count: false, value: null });
+    // bán hết lô giữa lúc kiểm mù ⇒ dòng vẫn hiện (ẩn số), không lộ sổ bằng 0 qua việc biến mất
+    const setBal = (g: number) =>
+      e.db.q(`UPDATE core.stock_balances SET on_hand_g = $3 WHERE location_id = $1 AND batch_id = $2`, [
+        shelf,
+        pending,
+        g,
+      ]);
+    await setBal(0);
+    expect(await row(cashier)).toMatchObject({ on_hand_g: null, blind_count: true });
+    await setBal(1500);
     // xóa phiếu tạm ⇒ thấy lại
     const del = await e.master.delete(`/admin/stocktakes/${st.body.id as string}`);
     expect(del.status, JSON.stringify(del.body)).toBeLessThan(300);

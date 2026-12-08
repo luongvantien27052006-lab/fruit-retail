@@ -157,10 +157,10 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
       403,
       'ACTION_FORBIDDEN',
     ]);
-    expect(err(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
-      403,
-      'ACTION_FORBIDDEN',
-    ]);
+    const over = await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version });
+    expect(err(over)).toEqual([403, 'ACTION_FORBIDDEN']);
+    // lỗi vượt hạn mức không trả giá trị cho người không được xem giá nhập
+    expect(JSON.stringify(over.body)).not.toContain('2000000');
     expect(await bal(b)).toBe(10000);
     s = ok(await e.master.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }));
     expect(s.status).toBe('COMPLETED');

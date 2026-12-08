@@ -17072,7 +17072,7 @@ components:
                 type: [string, 'null']
     StockRow:
       type: object
-      required: [location, batch, sku, on_hand_g, on_hand_units]
+      required: [location, batch, sku, on_hand_g, on_hand_units, blind_count]
       additionalProperties: false
       properties:
         location:
@@ -17104,11 +17104,18 @@ components:
             sku_code: { type: string }
             name: { type: string }
             sale_unit_type: { type: string }
-        on_hand_g: { type: integer }
-        on_hand_units: { type: integer }
+        on_hand_g:
+          type: [integer, 'null']
+          description: 'null khi blind_count'
+        on_hand_units:
+          type: [integer, 'null']
+          description: 'null khi blind_count'
+        blind_count:
+          type: boolean
+          description: 'lô đang trên phiếu kiểm mù còn mở và người xem không duyệt kiểm kê được ở vị trí ⇒ ẩn số tồn / giá trị'
         value:
           type: [integer, 'null']
-          description: 'giá trị tồn (đồng) — chỉ khi có purchase_price:read; lô chờ giá ⇒ null'
+          description: 'giá trị tồn (đồng) — chỉ khi có purchase_price:read; lô chờ giá / blind_count ⇒ null'
     StockList:
       type: object
       required: [items, next_after]
@@ -17321,7 +17328,7 @@ components:
     StockLog:
       type: object
       description: 'Phiếu hủy hàng / phiếu dùng nội bộ. reason = mã lý do hủy hoặc mã mục đích. lines chỉ có ở chi tiết (danh sách có line_count).'
-      required: [id, code, status, version, location, reason, note, recipient, total_value, stocktake, created_by, created_at, submitted_at, approved_by, completed_at, cancelled_at, cancel_reason, photos]
+      required: [id, code, status, version, location, reason, note, recipient, can_see_value, total_value, stocktake, created_by, created_at, submitted_at, approved_by, completed_at, cancelled_at, cancel_reason, photos]
       properties:
         id:
           type: string
@@ -17353,9 +17360,12 @@ components:
           type: [string, 'null']
         recipient:
           type: [string, 'null']
+        can_see_value:
+          type: boolean
+          description: 'người xem có purchase_price:read — không có ⇒ total_value / value_amount luôn null (giá trị chia lượng ra giá nhập)'
         total_value:
           type: [integer, 'null']
-          description: 'tổng giá trị theo giá vốn (đồng) — tính lúc gửi; null nếu có lô chờ giá'
+          description: 'tổng giá trị theo giá vốn (đồng) — tính lúc gửi; null nếu có lô chờ giá hoặc người xem không có purchase_price:read'
         stocktake:
           type: [object, 'null']
           description: 'phiếu kiểm sinh ra phiếu hủy ("hủy ngay")'
@@ -17710,6 +17720,7 @@ components:
                 type: [integer, 'null']
               variance_value:
                 type: [integer, 'null']
+                description: 'giá trị lệch của dòng — chỉ khi thấy sổ VÀ có purchase_price:read'
               within_norm:
                 type: [boolean, 'null']
               explanation:

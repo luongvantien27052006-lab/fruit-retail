@@ -10,7 +10,7 @@ import { ARGON_PROFILES, hashSecret } from '../src/auth/password';
 import { type AdminEnv, startAdminEnv } from '../test/helpers/admin-env';
 
 // CP05 lát 6b — staff app Flutter chạy THẬT trên Windows với API local, máy đặt ở KHO TỔNG: đăng ký bằng mã ghi danh của
-// kho → Master kích hoạt bằng mã ghép đọc từ màn hình → nhân viên kho đăng nhập → nhận hàng 3 thùng "5 kg" cân cả bì
+// kho → Master kích hoạt bằng mã ghép đọc từ màn hình → nhân viên kho đăng nhập → nhận hàng 3 thùng "5 ki-lô-gam" cân cả bì
 // 15.220 gam → hoàn thành ⇒ lô chờ giá + tồn +14.620 gam (T27 qua app thật).
 // Chạy: pnpm --filter @fruit/api test:e2e -- staff-app-receiving (chỉ trên Windows có Flutter).
 const run = process.platform === 'win32' && process.env['SKIP_FLUTTER_E2E'] !== '1';
@@ -42,7 +42,7 @@ describe.runIf(run)('staff app Windows thật — nhận hàng ở kho tổng (C
       randomUUID(),
       `N${tag}`,
     ]);
-    await q(`INSERT INTO core.container_types (id, code, name, tare_g) VALUES ($1, $2, 'Thùng 5 kg', 200)`, [
+    await q(`INSERT INTO core.container_types (id, code, name, tare_g) VALUES ($1, $2, 'Thùng 5 ki-lô-gam', 200)`, [
       randomUUID(),
       `T${tag}`,
     ]);
@@ -95,7 +95,7 @@ describe.runIf(run)('staff app Windows thật — nhận hàng ở kho tổng (C
         `--dart-define=SUPPLIER_LABEL=N${tag} — Vườn E2E`,
         '--dart-define=LOCATION_LABEL=LANH — Kho lạnh',
         `--dart-define=SKU_CODE=E2E-${tag}`,
-        '--dart-define=CONTAINER_LABEL=Thùng 5 kg — bì 200 gam',
+        '--dart-define=CONTAINER_LABEL=Thùng 5 ki-lô-gam — bì 200 gam',
       ].map(quote),
       { cwd: dir, shell: true, stdio: ['ignore', 'pipe', 'pipe'] },
     );

@@ -6,6 +6,7 @@ import {
   APPROVAL_STATUS_VI,
   locLabel,
   qty,
+  qtyDims,
   type ApprovalStatus,
   type StockLog,
   type StockRow,
@@ -315,14 +316,18 @@ function CreateForm({ kind, onCreated }: { kind: StockLogKind; onCreated: (x: St
         </label>
       </div>
       <div className="grid">
-        <label>
-          Khối lượng (gam) — hàng cân
-          <input name="g" inputMode="numeric" />
-        </label>
-        <label>
-          Số đơn vị — hàng đếm / quả theo cân
-          <input name="u" inputMode="numeric" />
-        </label>
+        {qtyDims(found.find((x) => x.batch.id === batch)?.sku.sale_unit_type).g && (
+          <label>
+            Khối lượng (gam) — hàng cân
+            <input name="g" inputMode="numeric" />
+          </label>
+        )}
+        {qtyDims(found.find((x) => x.batch.id === batch)?.sku.sale_unit_type).u && (
+          <label>
+            Số đơn vị — hàng đếm / quả theo cân
+            <input name="u" inputMode="numeric" />
+          </label>
+        )}
       </div>
       <div className="row">
         <button type="submit" disabled={a.busy}>

@@ -823,6 +823,7 @@ export abstract class StockLogsBase {
   }
 
   private async wire(r: LogRow, withLines: boolean) {
+    const seeValue = this.principal().permissions.has('purchase_price:read');
     const links = await this.tx.fileLink.findMany({
       where: {
         OR: [
@@ -850,7 +851,10 @@ export abstract class StockLogsBase {
       reason: r.reason,
       note: r.note,
       recipient: r.recipient,
-      total_value: r.totalValue == null ? null : Number(r.totalValue),
+      // giá trị = giá vốn lô × lượng ⇒ chia ra được giá nhập: chỉ người xem được giá nhập (SPEC §2 — cửa hàng trưởng không
+      // thấy giá nhập); hạn mức duyệt vẫn kiểm ở máy chủ theo giá trị thật
+      can_see_value: seeValue,
+      total_value: seeValue && r.totalValue != null ? Number(r.totalValue) : null,
       stocktake: r.stocktake ? { id: r.stocktake.id, code: r.stocktake.code } : null,
       created_by: { id: r.creator.id, name: r.creator.staff?.fullName ?? null },
       created_at: r.createdAt,
@@ -876,7 +880,7 @@ export abstract class StockLogsBase {
               sku: { id: l.sku.id, sku_code: l.sku.skuCode, name: l.sku.name, sale_unit_type: l.sku.saleUnitType },
               qty_g: Number(l.qtyG),
               qty_units: l.qtyUnits,
-              value_amount: l.valueAmount == null ? null : Number(l.valueAmount),
+              value_amount: seeValue && l.valueAmount != null ? Number(l.valueAmount) : null,
             })),
           }
         : { line_count: r.lines.length }),

@@ -458,19 +458,21 @@ class _StocktakeScreenState extends DocState<StocktakeScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  TextButton(
-                    key: Key('st_drop_$no'),
-                    onPressed: busy
-                        ? null
-                        : () => act(
-                            () => api.call(
-                              'DELETE',
-                              '$_base/lines/${l['id']}?version=${doc!['version']}',
+                  // dòng đã đếm khi đếm mù: máy chủ không cho bỏ (bỏ rồi thêm lại = đếm lại)
+                  if (!_countLocked(l))
+                    TextButton(
+                      key: Key('st_drop_$no'),
+                      onPressed: busy
+                          ? null
+                          : () => act(
+                              () => api.call(
+                                'DELETE',
+                                '$_base/lines/${l['id']}?version=${doc!['version']}',
+                              ),
+                              'Đã bỏ dòng $no khỏi phiếu',
                             ),
-                            'Đã bỏ dòng $no khỏi phiếu',
-                          ),
-                    child: const Text('Bỏ khỏi phiếu'),
-                  ),
+                      child: const Text('Bỏ khỏi phiếu'),
+                    ),
                   FilledButton.tonal(
                     key: Key('st_save_$no'),
                     onPressed: busy ? null : () => _count(l, no),

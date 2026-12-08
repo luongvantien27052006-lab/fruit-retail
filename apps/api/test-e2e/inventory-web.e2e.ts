@@ -74,7 +74,7 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
       `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type, shelf_life_days) VALUES ($1, $2, $3, $4, 'WEIGHT', 10)`,
       [skuId, prod, `${tag}-NHO`, skuName],
     );
-    // 10 kg × 30.000 đ/kg = 300.000 đ ở kho lạnh
+    // 10 ki-lô-gam × 30.000 đ/kg = 300.000 đ ở kho lạnh
     const r = await e.master.post('/admin/receipts', {
       supplier_id: supplier,
       location_id: whLoc,
@@ -169,7 +169,7 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
 
   it('tồn kho: thấy lô ở kho lạnh với số lượng và giá trị tồn', async () => {
     const row = await stockRow('Kho lạnh');
-    await expect.poll(async () => row.innerText()).toContain('10 kg');
+    await expect.poll(async () => row.innerText()).toContain('10 ki-lô-gam');
     expect(await row.innerText()).toContain('300.000 đ');
     expect(await row.innerText()).toContain(skuName);
   });
@@ -197,6 +197,9 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
     // ghi lượng xuất thực tế 1.950 gam
     const ship = page.locator('form:has(input[aria-label^="Khối lượng xuất"])').first();
     await ship.locator('input[name=g]').fill('1950');
+    // gõ mà chưa ghi ⇒ không cho xuất (nếu không, xuất đúng lượng yêu cầu, bỏ số đã cân)
+    await page.locator('button:has-text("Xuất hàng")').click();
+    await page.locator('.error:has-text("lượng xuất đã gõ chưa ghi")').waitFor();
     await ship.locator('button:has-text("Ghi")').click();
     await page.locator('.notice:has-text("Đã ghi lượng xuất thực tế")').waitFor();
     await page.locator('button:has-text("Xuất hàng")').click();
@@ -211,9 +214,9 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
     await page.locator('h2:has-text("Đã đóng")').waitFor();
 
     const shelfRow = await stockRow('Kệ bán');
-    expect(await shelfRow.innerText()).toContain('1,9 kg');
+    expect(await shelfRow.innerText()).toContain('1,9 ki-lô-gam');
     const whRow = await stockRow('Kho lạnh');
-    expect(await whRow.innerText()).toContain('8,05 kg');
+    expect(await whRow.innerText()).toContain('8,05 ki-lô-gam');
   });
 
   it('hủy hàng: phiếu của cửa hàng trưởng (có ảnh) chờ duyệt ⇒ Master xem ảnh rồi duyệt trên web', async () => {
@@ -253,7 +256,7 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
       .locator(`h2:has-text("${c.body.code as string}")`)
       .filter({ hasText: 'Hoàn thành' })
       .waitFor();
-    expect(await (await stockRow('Kệ bán')).innerText()).toContain('1,5 kg');
+    expect(await (await stockRow('Kệ bán')).innerText()).toContain('1,5 ki-lô-gam');
   });
 
   it('lát 7b: phiếu hủy tạm "lỗi nhà cung cấp" (có ảnh) ⇒ Master chuyển thành phiếu trả, ảnh đi theo', async () => {
@@ -295,7 +298,7 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
     await page.locator('li:has-text("Ảnh 1") button:has-text("Tải ảnh")').click();
     await page.locator('.error:has-text("Chưa cấu hình lưu trữ file")').waitFor();
     // phiếu trả còn tạm ⇒ tồn chưa đổi
-    expect(await (await stockRow('Kệ bán')).innerText()).toContain('1,5 kg');
+    expect(await (await stockRow('Kệ bán')).innerText()).toContain('1,5 ki-lô-gam');
   });
 
   it('dùng nội bộ: Master lập phiếu trưng bày ở kệ, gửi duyệt ⇒ chờ người khác duyệt', async () => {
@@ -324,7 +327,7 @@ describe('trang quản lý — sổ kho (CP06 lát 7)', () => {
     await page.locator('.notice:has-text("Đã tạo phiếu kiểm")').waitFor();
     const line = page.locator('tbody tr', { hasText: batchCode });
     await line.waitFor();
-    expect(await line.innerText()).toContain('8,05 kg');
+    expect(await line.innerText()).toContain('8,05 ki-lô-gam');
     await line.locator('input[name=g]').fill('8050');
     await line.locator('button:has-text("Ghi")').click();
     await page.locator('.notice:has-text("Đã ghi số đếm")').waitFor();

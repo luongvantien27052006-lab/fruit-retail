@@ -81,7 +81,12 @@ class FakeReceiving {
     if (req.method == 'GET' && p == '/v1/admin/container-types') {
       return ok({
         'items': [
-          {'id': 'ct1', 'code': 'T5', 'name': 'Thùng 5 kg', 'tare_g': 200},
+          {
+            'id': 'ct1',
+            'code': 'T5',
+            'name': 'Thùng 5 ki-lô-gam',
+            'tare_g': 200,
+          },
         ],
       });
     }
@@ -268,7 +273,7 @@ void main() {
   }
 
   testWidgets(
-    'máy kho: tạo phiếu ⇒ thêm 3 thùng cân 15.220 gam ⇒ tịnh 14,62 kg ⇒ hoàn thành ⇒ hiện mã lô',
+    'máy kho: tạo phiếu ⇒ thêm 3 thùng cân 15.220 gam ⇒ tịnh 14,62 ki-lô-gam ⇒ hoàn thành ⇒ hiện mã lô',
     (t) async {
       final c = await home(t);
       expect(find.byKey(const Key('open_receiving')), findsOneWidget);
@@ -289,14 +294,18 @@ void main() {
       await t.enterText(find.byKey(const Key('rcv_sku_q')), 'nho');
       await t.tap(find.byKey(const Key('rcv_sku_search')));
       await t.pumpAndSettle();
-      await choose(t, const Key('rcv_container_0'), 'Thùng 5 kg — bì 200 gam');
+      await choose(
+        t,
+        const Key('rcv_container_0'),
+        'Thùng 5 ki-lô-gam — bì 200 gam',
+      );
       await t.enterText(find.byKey(const Key('rcv_crates')), '3');
       await t.enterText(find.byKey(const Key('rcv_gross')), '15220');
       await t.ensureVisible(find.byKey(const Key('rcv_add')));
       await t.tap(find.byKey(const Key('rcv_add')));
       await t.pumpAndSettle();
       expect(find.text('Đã thêm dòng'), findsOneWidget);
-      expect(find.textContaining('tịnh 14,62 kg'), findsOneWidget);
+      expect(find.textContaining('tịnh 14,62 ki-lô-gam'), findsOneWidget);
       // ô nhập trống lại sau khi thêm
       expect(
         t
@@ -358,7 +367,7 @@ void main() {
       await t.ensureVisible(find.byKey(const Key('rcv_add')));
       await t.tap(find.byKey(const Key('rcv_add')));
       await t.pumpAndSettle();
-      expect(find.textContaining('nhận 9,5 kg'), findsOneWidget);
+      expect(find.textContaining('nhận 9,5 ki-lô-gam'), findsOneWidget);
       final sent =
           ((rcv.receipt!['lines'] as List).first as Map)['sent'] as Map;
       expect(sent['rejected_g'], 500);
@@ -384,11 +393,15 @@ void main() {
       await t.enterText(find.byKey(const Key('rcv_sku_q')), 'nho');
       await t.tap(find.byKey(const Key('rcv_sku_search')));
       await t.pumpAndSettle();
-      await choose(t, const Key('rcv_container_0'), 'Thùng 5 kg — bì 200 gam');
+      await choose(
+        t,
+        const Key('rcv_container_0'),
+        'Thùng 5 ki-lô-gam — bì 200 gam',
+      );
       await t.enterText(find.byKey(const Key('rcv_gross')), '15220');
       await t.pumpAndSettle();
       // xem trước: chưa ghi số thùng ⇒ tịnh = cả bì; thêm dòng ⇒ báo phải ghi số thùng, không gửi
-      expect(find.textContaining('Tịnh ≈ 15,22 kg'), findsOneWidget);
+      expect(find.textContaining('Tịnh ≈ 15,22 ki-lô-gam'), findsOneWidget);
       await t.ensureVisible(find.byKey(const Key('rcv_add')));
       await t.tap(find.byKey(const Key('rcv_add')));
       await t.pumpAndSettle();
@@ -396,7 +409,7 @@ void main() {
       expect(rcv.receipt!['lines'], isEmpty);
       await t.enterText(find.byKey(const Key('rcv_crates')), '3');
       await t.pumpAndSettle();
-      expect(find.textContaining('Tịnh ≈ 14,62 kg'), findsOneWidget);
+      expect(find.textContaining('Tịnh ≈ 14,62 ki-lô-gam'), findsOneWidget);
       // khóa màn hình (hết giờ / bấm khóa) ⇒ màn nhận hàng đóng, phiếu không còn hiện
       await c.lock();
       await t.pumpAndSettle();
@@ -478,9 +491,9 @@ void main() {
   });
 
   test('hiển thị khối lượng', () {
-    expect(grams(14620), '14,62 kg');
+    expect(grams(14620), '14,62 ki-lô-gam');
     expect(grams(620), '620 gam');
-    expect(grams(10000), '10 kg');
+    expect(grams(10000), '10 ki-lô-gam');
     expect(grams(null), '—');
   });
 }

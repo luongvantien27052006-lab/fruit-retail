@@ -27,10 +27,10 @@ export const METHOD_VI: Record<AllocationMethod, string> = {
 };
 export const PAYER_VI = { SUPPLIER: 'Nhà cung cấp thu (cộng nợ nhà cung cấp)', OTHER: 'Trả bên khác' } as const;
 
-/** 14620 ⇒ "14,62 kg"; dưới 1 kg ⇒ "620 gam" */
+/** 14620 ⇒ "14,62 ki-lô-gam"; dưới 1 ki-lô-gam ⇒ "620 gam" */
 export function grams(g: number | null | undefined): string {
   if (g === null || g === undefined) return '—';
-  return Math.abs(g) >= 1000 ? `${(g / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 3 })} kg` : `${g} gam`;
+  return Math.abs(g) >= 1000 ? `${(g / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 3 })} ki-lô-gam` : `${g} gam`;
 }
 /** 731000 ⇒ "731.000 đ" */
 export function vnd(v: number | null | undefined): string {

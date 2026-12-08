@@ -230,6 +230,14 @@ describe('0014_stock_documents', () => {
       await k.insert(d);
       await expect(k.line(d, b, otherSku)).rejects.toThrow(/không khớp lô/);
       await k.line(d, b);
+      // phiếu hủy / dùng nội bộ: không hoàn thành thẳng từ phiếu tạm (phải qua chờ duyệt); kiểm kê trong định mức thì được
+      if (k.table !== 'core.stocktakes')
+        await expect(
+          app(`UPDATE ${k.table} SET status = 'COMPLETED', approved_by = $2, completed_by = $2 WHERE id = $1`, [
+            d,
+            approverId,
+          ]),
+        ).rejects.toThrow(/phải gửi duyệt trước/);
       await app(`UPDATE ${k.table} SET status = 'PENDING_APPROVAL' WHERE id = $1`, [d]);
       const [p] = await app(`SELECT submitted_at IS NOT NULL AS s FROM ${k.table} WHERE id = $1`, [d]);
       expect(p).toEqual({ s: true });
@@ -348,7 +356,11 @@ describe('0014_stock_documents', () => {
     const sp = id();
     await spoilageDoc.insert(sp);
     await link('spoilage_log', sp);
-    await app(`UPDATE core.spoilage_logs SET status = 'COMPLETED', completed_by = $2 WHERE id = $1`, [sp, userId]);
+    await app(`UPDATE core.spoilage_logs SET status = 'PENDING_APPROVAL' WHERE id = $1`, [sp]);
+    await app(`UPDATE core.spoilage_logs SET status = 'COMPLETED', approved_by = $2, completed_by = $2 WHERE id = $1`, [
+      sp,
+      approverId,
+    ]);
     await expect(app(`DELETE FROM core.file_links WHERE owner_id = $1`, [sp])).rejects.toThrow(/không gỡ ảnh/);
     await app(
       `UPDATE core.spoilage_logs SET status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Nhầm lô' WHERE id = $1`,

@@ -700,7 +700,7 @@ void main() {
       await tap(t, const Key('tr_ship'));
       await tap(t, const Key('tr_ship_yes'));
       expect(find.text('Phiếu DC-2 — Đang vận chuyển'), findsOneWidget);
-      expect(find.textContaining('Xuất 2,95 kg'), findsOneWidget);
+      expect(find.textContaining('Xuất 2,95 ki-lô-gam'), findsOneWidget);
       await done(t, c);
     },
   );
@@ -716,7 +716,7 @@ void main() {
       await t.enterText(find.byKey(const Key('bp_q')), 'xoai');
       await tap(t, const Key('bp_search'));
       expect(
-        find.textContaining('B-XOAI-9 — Xoài cát — còn 5 kg'),
+        find.textContaining('B-XOAI-9 — Xoài cát — còn 5 ki-lô-gam'),
         findsOneWidget,
       );
       await tap(t, const Key('bp_submit'));
@@ -827,7 +827,7 @@ void main() {
         'version': 0,
         'counted_g': 1250,
       });
-      expect(find.textContaining('Đã đếm 1,25 kg'), findsOneWidget);
+      expect(find.textContaining('Đã đếm 1,25 ki-lô-gam'), findsOneWidget);
       // đếm mù, không thấy tồn sổ: đã đếm ⇒ không còn ô cân lại (máy chủ chỉ cho người duyệt sửa), chỉ ghi giải trình
       expect(find.byKey(const Key('st_g_1')), findsNothing);
       expect(find.byKey(const Key('st_locked_1')), findsOneWidget);
@@ -917,7 +917,7 @@ void main() {
 
   test('chữ tồn sổ / lệch', () {
     expect(bookText(0, 0), '0');
-    expect(bookText(-1500, null), 'âm 1,5 kg');
+    expect(bookText(-1500, null), 'âm 1,5 ki-lô-gam');
     expect(varianceText(0, 0), 'không lệch');
     expect(varianceText(-200, 3), 'thiếu 200 gam, thừa 3 đơn vị');
   });

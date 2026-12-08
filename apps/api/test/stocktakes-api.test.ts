@@ -190,6 +190,45 @@ describe('Kiểm kê (CP06 lát 4)', () => {
     expect(rj.body.status).toBe('DRAFT');
   });
 
+  it('giá lô đổi giữa lúc gửi và lúc duyệt ⇒ ghi sổ theo giá lúc duyệt; người không xem được giá nhập không thấy giá trị từng dòng', async () => {
+    const pom = await sku('Lựu');
+    const r = await e.master.post('/admin/receipts', {
+      supplier_id: supplier,
+      location_id: shelf,
+      lines: [{ sku_id: pom, containers: 0, gross_g: 10000 }], // chờ giá
+    });
+    expect(r.status).toBe(201);
+    const d = await e.master.post(`/admin/receipts/${r.body.id as string}/complete`, { version: r.body.version });
+    const b = (d.body as { lines: { batch: { id: string } }[] }).lines[0]?.batch.id as string;
+    let s = await start(sm, shelf, [pom]);
+    s = await count(sm, s, s.lines[0] as Line, 8000, 'Hỏng 2 kg');
+    const sub = await sm.post(`/admin/stocktakes/${s.id}/submit`, { version: s.version });
+    expect(sub.body.status).toBe('PENDING_APPROVAL');
+    // Master nhập giá lô khi phiếu đang chờ duyệt: 10 kg × 100.000đ = 1.000.000đ
+    const v = (await e.db.q(`SELECT version FROM core.inventory_batches WHERE id = $1`, [b]))[0]?.['version'];
+    const c = await e.master.post(`/admin/batches/${b}/cost`, { version: v, price_per_kg: 100000 });
+    expect(c.status, JSON.stringify(c.body)).toBe(200);
+    const ok = await e.master.post(`/admin/stocktakes/${s.id}/approve`, { version: sub.body.version });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const mv = await e.db.q(
+      `SELECT qty_g::int AS g, cost_amount::int AS cost FROM core.stock_movements
+        WHERE source_id = $1 AND movement_type = 'STOCKTAKE_ADJ'`,
+      [s.id],
+    );
+    expect(mv).toEqual([{ g: -2000, cost: -200000 }]);
+    // giá trị còn ở kệ = 8 kg × 100.000đ
+    const [val] = await e.db.q(
+      `SELECT SUM(cost_amount)::int AS v FROM core.stock_movements
+        WHERE batch_id = $1 AND location_id = $2 AND movement_type <> 'COST_EXPENSE'`,
+      [b, shelf],
+    );
+    expect(val?.['v']).toBe(800000);
+    expect(await e.db.q(`SELECT * FROM core.stock_reconcile()`)).toEqual([]);
+    // cửa hàng trưởng (thấy sổ, không có quyền xem giá nhập): giá trị từng dòng để trống
+    const seen = (await sm.get(`/admin/stocktakes/${s.id}`)).body as St;
+    expect(seen.lines.every((l) => (l as Record<string, unknown>)['variance_value'] === null)).toBe(true);
+  });
+
   it('T30: "hủy ngay" 0,4 kg dập ⇒ phiếu hủy tạm liên kết; 0,4 kg không tính vào hao hụt', async () => {
     const mango = await sku('Xoài');
     const b = await stock(shelf, mango, 10000, 40000);

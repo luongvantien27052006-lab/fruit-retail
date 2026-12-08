@@ -4,12 +4,12 @@ import '../app_controller.dart';
 import '../core/api_client.dart';
 import '../inventory/common.dart' show captureAndUpload;
 
-/// 14620 ⇒ "14,62 kg"; dưới 1 kg ⇒ "620 gam"
+/// 14620 ⇒ "14,62 ki-lô-gam"; dưới 1 ki-lô-gam ⇒ "620 gam"
 String grams(num? g) {
   if (g == null) return '—';
   if (g.abs() < 1000) return '${g.toInt()} gam';
   final kg = (g / 1000).toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
-  return '${kg.replaceAll('.', ',')} kg';
+  return '${kg.replaceAll('.', ',')} ki-lô-gam';
 }
 
 const qcLabel = {
@@ -398,7 +398,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     }
   }
 
-  /// "Tịnh ≈ 14,62 kg (cả bì 15,22 kg − 3 thùng × 200 gam)" — null khi chưa có cân
+  /// "Tịnh ≈ 14,62 ki-lô-gam (cả bì 15,22 ki-lô-gam − 3 thùng × 200 gam)" — null khi chưa có cân
   String? _netPreview() {
     final gross = _int(_gross);
     if (gross == null) return null;

@@ -5,7 +5,14 @@ import { LocationPicker } from '../../../components/LocationPicker';
 import { PhotoList } from '../../../components/PhotoList';
 import { bff } from '../../../lib/client/api';
 import { dt } from '../../../lib/client/format';
-import { locLabel, qty, TRANSFER_STATUS_VI, type Transfer, type TransferStatus } from '../../../lib/client/inventory';
+import {
+  locLabel,
+  qty,
+  qtyDims,
+  TRANSFER_STATUS_VI,
+  type Transfer,
+  type TransferStatus,
+} from '../../../lib/client/inventory';
 import { intField, reloadOnConflict, viDay } from '../../../lib/client/purchasing';
 import type { Sku } from '../../../lib/client/types';
 import { useAction } from '../../../lib/client/use-action';
@@ -230,6 +237,8 @@ function TransferDetail({
   const [sq, setSq] = useState('');
   const [found, setFound] = useState<Sku[]>([]);
   const [sku, setSku] = useState('');
+  /** ô lượng xuất đã gõ mà chưa bấm Ghi ⇒ chặn xuất (xuất sẽ lấy lượng yêu cầu, bỏ số đã cân) */
+  const shipRef = useRef<HTMLDivElement>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
   const a = useAction();
   const run = (fn: () => Promise<unknown>) =>
@@ -265,8 +274,10 @@ function TransferDetail({
     const q = qtyFields(new FormData(e.currentTarget), 'g', 'u', 'shipped');
     if (typeof q === 'string') return a.setErr(q);
     if (!Object.keys(q).length) return a.setErr('Ghi lượng xuất thực tế');
+    const form = e.currentTarget;
     void run(async () => {
       onChanged(await bff<Transfer>(`${base}/${t.id}/lines/${lineId}`, 'PATCH', { version: t.version, line: q }));
+      form.reset(); // ô trống lại ⇒ ô còn chữ khi xuất = số chưa ghi
       return 'Đã ghi lượng xuất thực tế';
     });
   }
@@ -345,20 +356,24 @@ function TransferDetail({
                   <td>
                     {t.status === 'IN_TRANSIT' ? (
                       <div className="row">
-                        <input
-                          name={`g_${l.id}`}
-                          inputMode="numeric"
-                          aria-label={`Khối lượng nhận (gam) dòng ${l.line_no}`}
-                          placeholder="gam"
-                          size={8}
-                        />
-                        <input
-                          name={`u_${l.id}`}
-                          inputMode="numeric"
-                          aria-label={`Số đơn vị nhận dòng ${l.line_no}`}
-                          placeholder="đơn vị"
-                          size={6}
-                        />
+                        {qtyDims(l.sku.sale_unit_type).g && (
+                          <input
+                            name={`g_${l.id}`}
+                            inputMode="numeric"
+                            aria-label={`Khối lượng nhận (gam) dòng ${l.line_no}`}
+                            placeholder="gam"
+                            size={8}
+                          />
+                        )}
+                        {qtyDims(l.sku.sale_unit_type).u && (
+                          <input
+                            name={`u_${l.id}`}
+                            inputMode="numeric"
+                            aria-label={`Số đơn vị nhận dòng ${l.line_no}`}
+                            placeholder="đơn vị"
+                            size={6}
+                          />
+                        )}
                       </div>
                     ) : (
                       qty(l.received_g, l.received_units)
@@ -417,26 +432,30 @@ function TransferDetail({
       </form>
 
       {t.status === 'PICKING' && (
-        <div className="mt12">
+        <div className="mt12" ref={shipRef}>
           <h3>Lượng xuất thực tế</h3>
           <p className="muted">Không ghi ⇒ xuất đúng lượng yêu cầu.</p>
           {t.lines.map((l) => (
-            <form key={l.id} className="row" onSubmit={(e) => saveShipped(e, l.id)}>
+            <form key={l.id} className="row" data-line={l.id} onSubmit={(e) => saveShipped(e, l.id)}>
               <span className="grow">
                 Dòng {l.line_no} — {l.sku.name} (lô <span className="mono">{l.batch.code}</span>)
               </span>
-              <input
-                name="g"
-                inputMode="numeric"
-                placeholder="gam"
-                aria-label={`Khối lượng xuất (gam) dòng ${l.line_no}`}
-              />
-              <input
-                name="u"
-                inputMode="numeric"
-                placeholder="đơn vị"
-                aria-label={`Số đơn vị xuất dòng ${l.line_no}`}
-              />
+              {qtyDims(l.sku.sale_unit_type).g && (
+                <input
+                  name="g"
+                  inputMode="numeric"
+                  placeholder="gam"
+                  aria-label={`Khối lượng xuất (gam) dòng ${l.line_no}`}
+                />
+              )}
+              {qtyDims(l.sku.sale_unit_type).u && (
+                <input
+                  name="u"
+                  inputMode="numeric"
+                  placeholder="đơn vị"
+                  aria-label={`Số đơn vị xuất dòng ${l.line_no}`}
+                />
+              )}
               <button type="submit" className="secondary" disabled={a.busy}>
                 Ghi
               </button>
@@ -485,14 +504,18 @@ function TransferDetail({
             </label>
           </div>
           <div className="grid">
-            <label>
-              Khối lượng cần chuyển (gam) — hàng cân
-              <input name="g" inputMode="numeric" />
-            </label>
-            <label>
-              Số đơn vị cần chuyển — hàng đếm / quả theo cân
-              <input name="u" inputMode="numeric" />
-            </label>
+            {qtyDims(found.find((x) => x.id === sku)?.sale_unit_type).g && (
+              <label>
+                Khối lượng cần chuyển (gam) — hàng cân
+                <input name="g" inputMode="numeric" />
+              </label>
+            )}
+            {qtyDims(found.find((x) => x.id === sku)?.sale_unit_type).u && (
+              <label>
+                Số đơn vị cần chuyển — hàng đếm / quả theo cân
+                <input name="u" inputMode="numeric" />
+              </label>
+            )}
           </div>
           <div className="row">
             <button type="submit" disabled={a.busy}>
@@ -538,6 +561,15 @@ function TransferDetail({
             type="button"
             disabled={a.busy}
             onClick={() => {
+              const unsaved = t.lines.filter((l) =>
+                [
+                  ...(shipRef.current?.querySelectorAll<HTMLInputElement>(`form[data-line="${l.id}"] input`) ?? []),
+                ].some((x) => x.value.trim() !== ''),
+              );
+              if (unsaved.length)
+                return a.setErr(
+                  `Dòng ${unsaved.map((l) => l.line_no).join(', ')}: lượng xuất đã gõ chưa ghi — bấm "Ghi" hoặc xóa ô rồi mới xuất hàng`,
+                );
               if (!window.confirm(`Xuất hàng phiếu ${t.code}? Tồn ở nơi xuất sẽ bị trừ.`)) return;
               void run(async () => {
                 onChanged(await post('/ship'));

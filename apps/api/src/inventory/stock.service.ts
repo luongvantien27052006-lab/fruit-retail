@@ -37,6 +37,7 @@ interface Row {
   on_hand_g: bigint;
   on_hand_units: number;
   value: bigint | null;
+  blind_open: boolean;
 }
 
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
@@ -45,6 +46,10 @@ const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
  * Tồn kho theo (vị trí, lô) — CP06 lát 7, SPEC §13.2 (màn tồn kho của trang quản lý). Phạm vi theo `stock:read` (cửa hàng
  * và kho tổng của người gọi). Giá trị tồn = tổng giá vốn các phát sinh của (vị trí, lô) trừ phần đã vào chi phí
  * (`COST_EXPENSE`) — chỉ trả khi có `purchase_price:read`; lô chờ giá ⇒ null. Phân trang theo (vị trí, lô) tăng dần.
+ *
+ * Đếm mù: (vị trí, lô) đang nằm trên phiếu kiểm mù còn mở (tạm / chờ duyệt) ⇒ người không duyệt kiểm kê được ở vị trí đó
+ * (và không phải Master) KHÔNG thấy số tồn / giá trị (`blind_count: true`, số để trống) — nếu không, người đếm đọc tồn sổ ở
+ * đây rồi ghi số đếm khớp sổ, phiếu tự hoàn thành, hàng thất thoát không lộ.
  */
 @Injectable()
 export class StockService {
@@ -63,7 +68,15 @@ export class StockService {
   /** SQL thô cần transaction (chốt chặn ghi ngoài transaction — tx-prisma.ts); chỉ đọc */
   @Transactional()
   async list(q: StockListQuery) {
-    const seePrice = this.principal().permissions.has('purchase_price:read');
+    const p = this.principal();
+    const seePrice = p.permissions.has('purchase_price:read');
+    const master = p.userType === 'MASTER';
+    const apSt = master ? 'ALL' : await this.scope.stores('stocktake:approve');
+    const apWh = master ? 'ALL' : await this.scope.warehouses('stocktake:approve');
+    const seesBook = (r: Row) =>
+      r.store_id
+        ? apSt === 'ALL' || apSt.has(r.store_id)
+        : r.warehouse_id !== null && (apWh === 'ALL' || apWh.has(r.warehouse_id));
     const st = await this.scope.stores('stock:read');
     const wh = await this.scope.warehouses('stock:read');
     const storeCond =
@@ -101,7 +114,10 @@ export class StockService {
              l.store_id, l.warehouse_id, s.batch_id, b.code AS batch_code, b.status::text AS batch_status,
              b.expiry_date, b.invoice_amount IS NOT NULL AS priced, s.sku_id, k.sku_code, k.name AS sku_name,
              k.sale_unit_type::text AS sale_unit_type, s.on_hand_g, s.on_hand_units,
-             ${valueSql} AS value
+             ${valueSql} AS value,
+             EXISTS (SELECT 1 FROM core.stocktake_lines tl JOIN core.stocktakes t ON t.id = tl.stocktake_id
+                      WHERE tl.batch_id = s.batch_id AND t.location_id = s.location_id AND t.blind
+                        AND t.status IN ('DRAFT', 'PENDING_APPROVAL')) AS blind_open
         FROM core.stock_balances s
         JOIN core.locations l ON l.id = s.location_id
         JOIN core.inventory_batches b ON b.id = s.batch_id
@@ -112,7 +128,9 @@ export class StockService {
     const page = rows.slice(0, q.limit);
     const last = page.at(-1);
     return {
-      items: page.map((r) => ({
+      items: page.map((r) => {
+        const hide = r.blind_open && !seesBook(r);
+        return {
         location: {
           id: r.location_id,
           code: r.location_code,
@@ -123,10 +141,12 @@ export class StockService {
         },
         batch: { id: r.batch_id, code: r.batch_code, status: r.batch_status, expiry_date: day(r.expiry_date) },
         sku: { id: r.sku_id, sku_code: r.sku_code, name: r.sku_name, sale_unit_type: r.sale_unit_type },
-        on_hand_g: Number(r.on_hand_g),
-        on_hand_units: r.on_hand_units,
-        ...(seePrice ? { value: r.priced ? Number(r.value ?? 0n) : null } : {}),
-      })),
+        on_hand_g: hide ? null : Number(r.on_hand_g),
+        on_hand_units: hide ? null : r.on_hand_units,
+        blind_count: hide,
+        ...(seePrice ? { value: hide || !r.priced ? null : Number(r.value ?? 0n) } : {}),
+        };
+      }),
       next_after: rows.length > q.limit && last ? `${last.location_id}.${last.batch_id}` : null,
     };
   }

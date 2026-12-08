@@ -163,7 +163,7 @@ class _BatchPickerState extends State<BatchPicker> {
             DropdownMenuItem(
               value: (r['batch'] as Map)['id'] as String,
               child: Text(
-                '${(r['batch'] as Map)['code']} — ${(r['sku'] as Map)['name']} — còn ${qty(r['on_hand_g'] as num?, r['on_hand_units'] as num?)}',
+                '${(r['batch'] as Map)['code']} — ${(r['sku'] as Map)['name']} — ${r['blind_count'] == true ? 'đang kiểm kê mù' : 'còn ${qty(r['on_hand_g'] as num?, r['on_hand_units'] as num?)}'}',
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -241,7 +241,10 @@ class _SpoilagesScreenState extends State<SpoilagesScreen> {
     super.dispose();
   }
 
+  int _seq = 0;
+
   Future<void> _load() async {
+    final seq = ++_seq;
     final s = widget.c.session;
     final where = s?.warehouseId != null
         ? 'warehouse_id=${s!.warehouseId}'
@@ -252,7 +255,11 @@ class _SpoilagesScreenState extends State<SpoilagesScreen> {
         api.items('/admin/spoilages?status=DRAFT&limit=50'),
         api.items('/admin/spoilages?status=PENDING_APPROVAL&limit=50'),
       ]);
-      if (!mounted) return;
+      if (!mounted || seq != _seq) return;
+      // chỉ phiếu ở các vị trí của nơi đặt máy (tài khoản có thể có phạm vi rộng hơn, ví dụ Master)
+      final ids = r[0].map((l) => l['id']).toSet();
+      bool here(Map<String, dynamic> d) =>
+          ids.contains((d['location'] as Map?)?['id']);
       setState(() {
         _locations = r[0]
             .where((l) => l['type'] != 'IN_TRANSIT' && l['archived_at'] == null)
@@ -262,20 +269,20 @@ class _SpoilagesScreenState extends State<SpoilagesScreen> {
         if (_locations.length == 1) {
           _location = _locations.first['id'] as String;
         }
-        _drafts = r[1];
-        _pending = r[2];
+        _drafts = r[1].where(here).toList();
+        _pending = r[2].where(here).toList();
         _loadFailed = false;
         _error = null;
       });
     } on ApiException catch (e) {
-      if (mounted) {
+      if (mounted && seq == _seq) {
         setState(() {
           _error = e.message;
           _loadFailed = true;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && seq == _seq) {
         setState(() {
           _error = 'Không tải được vị trí / phiếu hủy — thử lại';
           _loadFailed = true;

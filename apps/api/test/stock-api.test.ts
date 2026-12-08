@@ -121,6 +121,38 @@ describe('Tồn kho (CP06 lát 7)', () => {
     expect(z.items.map((x) => [x.location.id, x.batch.id, x.on_hand_g])).toEqual([[shelf, priced, 0]]);
   });
 
+  it('đếm mù: lô trên phiếu kiểm mù còn mở ⇒ người không duyệt kiểm kê (thu ngân) không thấy số tồn; người duyệt / Master thấy', async () => {
+    await e.db.q(
+      `INSERT INTO core.stock_balances (location_id, batch_id, sku_id, on_hand_g) VALUES ($1, $2, $3, 1500)
+       ON CONFLICT (location_id, batch_id) DO UPDATE SET on_hand_g = 1500`,
+      [shelf, pending, grape],
+    );
+    const cashier = await e.storeManager({ storeId: sm.storeId });
+    // đổi vai trò: thêm thu ngân, thu hồi cửa hàng trưởng (quyền đọc lại mỗi request)
+    await e.db.q(
+      `INSERT INTO core.user_role_assignments (id, user_id, role, scope_type, scope_id) VALUES ($1, $2, 'CASHIER', 'STORE', $3)`,
+      [randomUUID(), cashier.userId, sm.storeId],
+    );
+    await e.db.q(
+      `UPDATE core.user_role_assignments SET revoked_at = now(), revoked_by = $2 WHERE user_id = $1 AND role = 'STORE_MANAGER'`,
+      [cashier.userId, e.masterId],
+    );
+    const row = async (c: Client) => (await list(c, `location_id=${shelf}`)).items.find((x) => x.batch.id === pending);
+    expect(await row(cashier)).toMatchObject({ on_hand_g: 1500, blind_count: false });
+    const st = await e.master.post('/admin/stocktakes', { location_id: shelf, blind: true });
+    expect(st.status, JSON.stringify(st.body)).toBe(201);
+    expect(await row(cashier)).toMatchObject({ on_hand_g: null, on_hand_units: null, blind_count: true });
+    // tìm theo mã lô cũng không lộ
+    const byCode = await list(cashier, `q=${encodeURIComponent((await row(e.master))?.batch.code ?? '')}`);
+    expect(byCode.items.every((x) => x.on_hand_g === null)).toBe(true);
+    expect(await row(sm)).toMatchObject({ on_hand_g: 1500, blind_count: false }); // cửa hàng trưởng duyệt được
+    expect(await row(e.master)).toMatchObject({ on_hand_g: 1500, blind_count: false, value: null });
+    // xóa phiếu tạm ⇒ thấy lại
+    const del = await e.master.delete(`/admin/stocktakes/${st.body.id as string}`);
+    expect(del.status, JSON.stringify(del.body)).toBeLessThan(300);
+    expect(await row(cashier)).toMatchObject({ on_hand_g: 1500, blind_count: false });
+  });
+
   it('phân trang theo con trỏ; con trỏ sai ⇒ 400', async () => {
     const one = await list(e.master, `sku_id=${grape}&limit=1`);
     expect(one.items).toHaveLength(1);

@@ -65,7 +65,7 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
       `INSERT INTO core.locations (id, warehouse_id, type, code, name) VALUES ($1, $2, 'COLD_ROOM', 'LANH', 'Kho lạnh')`,
       [randomUUID(), wh],
     );
-    await q(`INSERT INTO core.container_types (id, code, name, tare_g) VALUES ($1, $2, 'Thùng 5 kg', 200)`, [
+    await q(`INSERT INTO core.container_types (id, code, name, tare_g) VALUES ($1, $2, 'Thùng 5 ki-lô-gam', 200)`, [
       randomUUID(),
       `T${tag}`,
     ]);
@@ -145,14 +145,14 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
     await page.locator('.notice:has-text("Đã tạo phiếu")').waitFor();
   }
 
-  /** thêm dòng 3 thùng "5 kg" cân cả bì 15.220 gam; giá theo kg (trống = chờ giá) */
+  /** thêm dòng 3 thùng "5 ki-lô-gam" cân cả bì 15.220 gam; giá theo kg (trống = chờ giá) */
   async function addCrateLine(pricePerKg?: number) {
     const f = page.locator('form:has(button:has-text("Thêm dòng"))');
     await f.locator('label:has-text("Tìm mặt hàng") input').fill(`${tag}-NHO`);
     await f.locator('button:has-text("Tìm")').click();
     await f.locator(`label:has-text("Mặt hàng") select option:has-text("${skuName}")`).waitFor({ state: 'attached' });
     await f.locator('label:has-text("Mặt hàng") select').selectOption({ label: `${tag}-NHO — ${skuName}` });
-    await f.locator('select[name=container_type_id]').selectOption({ label: 'Thùng 5 kg — bì 200 gam' });
+    await f.locator('select[name=container_type_id]').selectOption({ label: 'Thùng 5 ki-lô-gam — bì 200 gam' });
     await f.locator('input[name=containers]').fill('3');
     await f.locator('input[name=gross_g]').fill('15220');
     if (pricePerKg) {
@@ -163,10 +163,10 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
     await page.locator('.notice:has-text("Đã thêm dòng")').waitFor();
   }
 
-  it('nhận hàng: 3 thùng ⇒ tịnh 14,62 kg; chi phí xe lạnh; hoàn thành ⇒ thấy lô + tồn +14.620 gam; in tem lô', async () => {
+  it('nhận hàng: 3 thùng ⇒ tịnh 14,62 ki-lô-gam; chi phí xe lạnh; hoàn thành ⇒ thấy lô + tồn +14.620 gam; in tem lô', async () => {
     await newReceipt();
     await addCrateLine(50000);
-    await page.locator('td:has-text("14,62 kg")').first().waitFor();
+    await page.locator('td:has-text("14,62 ki-lô-gam")').first().waitFor();
     await page.locator('td:has-text("731.000 đ")').waitFor();
 
     const cost = page.locator('form:has(button:has-text("Thêm chi phí"))');
@@ -234,12 +234,12 @@ describe('trang quản lý — nhập hàng, lô, tem lô (CP05 lát 5)', () => 
     await ed.locator('input[name=gross_g]').fill('15320');
     await ed.locator('button:has-text("Lưu dòng")').click();
     await page.locator('.notice:has-text("Đã sửa dòng 1")').waitFor();
-    await page.locator('td:has-text("14,72 kg")').first().waitFor();
+    await page.locator('td:has-text("14,72 ki-lô-gam")').first().waitFor();
     await page.click('button[aria-label="Sửa dòng 1"]');
     await ed.locator('select[name=container_type_id]').selectOption({ label: 'Sọt tre — bì 500 gam' });
     await ed.locator('button:has-text("Lưu dòng")').click();
     await page.locator('.notice:has-text("Đã sửa dòng 1")').waitFor();
-    await page.locator('td:has-text("13,82 kg")').first().waitFor();
+    await page.locator('td:has-text("13,82 ki-lô-gam")').first().waitFor();
     await page.click('button:has-text("Hoàn thành phiếu")');
     await page.locator('.notice:has-text("Đã hoàn thành phiếu")').waitFor();
     const code =

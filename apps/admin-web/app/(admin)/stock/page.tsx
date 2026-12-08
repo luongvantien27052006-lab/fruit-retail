@@ -105,8 +105,8 @@ export default function StockPage() {
                 <td className="mono">{x.batch.code}</td>
                 <td>{viDay(x.batch.expiry_date)}</td>
                 <td>{BATCH_STATUS_VI[x.batch.status as BatchStatus] ?? x.batch.status}</td>
-                <td>{qty(x.on_hand_g, x.on_hand_units)}</td>
-                {seeValue && <td>{x.value === null ? 'Chờ giá' : vnd(x.value)}</td>}
+                <td>{x.blind_count ? 'Đang kiểm kê mù — ẩn số tồn' : qty(x.on_hand_g, x.on_hand_units)}</td>
+                {seeValue && <td>{x.blind_count ? '—' : x.value === null ? 'Chờ giá' : vnd(x.value)}</td>}
               </tr>
             ))}
             {!items.length && (

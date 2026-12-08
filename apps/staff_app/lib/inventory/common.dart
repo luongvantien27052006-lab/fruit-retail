@@ -7,13 +7,10 @@ import '../receiving/receiving.dart';
 
 export '../receiving/receiving.dart' show ReceivingApi, grams;
 
-/// "1,5 kg", "12 đơn vị", "1,5 kg / 12 đơn vị"; không có lượng ⇒ "—"
+/// "1,5 ki-lô-gam", "12 đơn vị", "1,5 ki-lô-gam / 12 đơn vị"; âm (cửa hàng âm tạm) ⇒ "âm 300 gam"; không có lượng ⇒ "—"
 String qty(num? g, num? u) {
-  final parts = [
-    if ((g ?? 0) > 0) grams(g),
-    if ((u ?? 0) > 0) '${u!.toInt()} đơn vị',
-  ];
-  return parts.isEmpty ? '—' : parts.join(' / ');
+  final t = bookText(g, u);
+  return t == '0' ? '—' : t;
 }
 
 /// tồn sổ có thể âm tạm thời (bán trước khi nhập) ⇒ "âm 200 gam"; cả hai bằng 0 ⇒ "0"

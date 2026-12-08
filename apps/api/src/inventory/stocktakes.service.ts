@@ -80,6 +80,7 @@ type Row = Prisma.StocktakeGetPayload<{ include: typeof INCLUDE }>;
 type LineRow = Row['lines'][number];
 type Loc = Row['location'];
 
+const abs = (v: bigint) => (v < 0n ? -v : v);
 const num = (v: bigint | null) => (v == null ? null : Number(v));
 
 /** chiều số lượng theo kiểu bán: hàng đếm ⇒ đơn vị; hàng cân theo quả ⇒ gam (+ số quả); hàng cân khác ⇒ gam */
@@ -568,6 +569,9 @@ export class StocktakesService {
         field: 'explanation',
         batches: unexplained,
       });
+    // giá lô có thể đổi giữa lúc gửi và lúc duyệt (nhập giá lô chờ giá, sửa giá, chi phí muộn) ⇒ khóa lô rồi tính lại;
+    // hạn mức so theo số lớn hơn giữa lúc gửi và bây giờ (như phiếu hủy)
+    const fresh = await this.freshValues(r.lines);
     let outValue = 0n;
     let unknown = false;
     let bookValue = 0n;
@@ -580,8 +584,13 @@ export class StocktakesService {
       );
       bookValue += bv ?? 0n;
       if (l.withinNorm) continue;
-      if (l.varianceValue == null) unknown = true;
-      else outValue += l.varianceValue < 0n ? -l.varianceValue : l.varianceValue;
+      const now = fresh.get(l.id) ?? null;
+      if (now == null) unknown = true;
+      else {
+        const a = abs(now);
+        const b = abs(l.varianceValue ?? 0n);
+        outValue += a > b ? a : b;
+      }
     }
     // giá trị không xác định (lô chờ giá) ⇒ không so được hạn mức ⇒ chỉ vai trò không giới hạn (Master) duyệt được
     const d = await this.limits.check(p, {
@@ -594,6 +603,13 @@ export class StocktakesService {
         reason: d.reason,
         out_of_norm_value: unknown ? null : outValue.toString(),
       });
+    // dòng hạn mức đòi mã PIN / ghi chú lúc duyệt: chưa hỗ trợ ở đây ⇒ không cho duyệt (không bỏ qua yêu cầu) — như phiếu hủy
+    if (d.requiresPin || d.requiresNote)
+      throw new AppError(
+        'ACTION_FORBIDDEN',
+        'Hạn mức của bạn đòi xác nhận mã PIN / ghi chú — chưa hỗ trợ, chuyển Master duyệt',
+        { reason: 'CONFIRMATION_REQUIRED' },
+      );
     await this.tx.stocktake.update({
       where: { id },
       data: { status: 'COMPLETED', approvedBy: p.userId, completedBy: p.userId, version: { increment: 1 } },
@@ -655,13 +671,28 @@ export class StocktakesService {
   // ───────────────────────────── nội bộ ─────────────────────────────
 
   /** ghi điều chỉnh kiểm kê (lệch ≠ 0) — khóa mọi lô một lượt trước */
+  /** khóa các lô của phiếu (id tăng dần) rồi tính giá trị lệch từng dòng theo giá lô hiện tại; lô chờ giá ⇒ null */
+  private async freshValues(lines: LineRow[]) {
+    const ids = [...new Set(lines.map((l) => l.batchId))];
+    await lockBatches(this.tx, ids);
+    const bs = await this.tx.inventoryBatch.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, invoiceAmount: true, landedExtraAmount: true, qtyInG: true, qtyInUnits: true },
+    });
+    const by = new Map(bs.map((b) => [b.id, b]));
+    return new Map(
+      lines.map((l) => {
+        const b = by.get(l.batchId);
+        return [l.id, b ? batchValue(b, l.sku.saleUnitType, l.varianceG ?? 0n, l.varianceUnits ?? 0) : null] as const;
+      }),
+    );
+  }
+
   private async post(id: string, reasonCode: string) {
     const r = await this.load(id);
     const p = this.principal();
-    await lockBatches(
-      this.tx,
-      r.lines.map((l) => l.batchId),
-    );
+    // ghi sổ theo giá lô lúc ghi (đọc sau khi khóa lô), không theo giá trị chốt lúc gửi — giá lô có thể đã đổi
+    const fresh = await this.freshValues(r.lines);
     // lô đã bị phiếu kiểm khác điều chỉnh SAU lúc đếm dòng này ⇒ lệch của dòng đã cũ (điều chỉnh hai lần) ⇒ đếm lại
     const stale = await this.tx.$queryRaw<{ code: string }[]>`
       SELECT DISTINCT b.code FROM core.stocktake_lines l
@@ -685,7 +716,7 @@ export class StocktakesService {
         movementType: 'STOCKTAKE_ADJ',
         qtyG: l.varianceG ?? 0n,
         qtyUnits: l.varianceUnits ?? 0,
-        costAmount: l.varianceValue,
+        costAmount: fresh.get(l.id) ?? null,
         sourceType: 'stocktake',
         sourceId: id,
         sourceLineId: l.id,
@@ -905,6 +936,7 @@ export class StocktakesService {
     // đếm mù: phiếu còn tạm + người xem chỉ có quyền đếm ⇒ ẩn tồn sổ, lệch, nhóm khớp / lệch
     // phiếu chờ duyệt vẫn ẩn (bị trả về thì người đếm đếm lại đã biết sổ); hoàn thành / đã hủy mới lộ
     const show = seeBook || !r.blind || r.status === 'COMPLETED' || r.status === 'CANCELLED';
+    const seePrice = this.principal().permissions.has('purchase_price:read');
     const grp = (l: LineRow) => {
       const v = lineVariance(l);
       if (!v) return 'UNCOUNTED' as const;
@@ -941,7 +973,8 @@ export class StocktakesService {
           spoiled_units: l.spoiledUnits,
           variance_g: show && v ? Number(v.g) : null,
           variance_units: show && v ? v.u : null,
-          variance_value: show ? num(l.varianceValue) : null,
+          // giá trị lệch từng dòng ÷ lượng lệch = giá nhập ⇒ chỉ người xem được giá nhập; tổng của phiếu vẫn cho người thấy sổ (§21.3.3)
+          variance_value: show && seePrice ? num(l.varianceValue) : null,
           within_norm: show ? l.withinNorm : null,
           explanation: l.explanation,
           counted_at: l.countedAt,

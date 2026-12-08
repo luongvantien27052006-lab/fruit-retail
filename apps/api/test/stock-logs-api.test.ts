@@ -86,6 +86,9 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     );
     return id;
   }
+  /** giá trị (giá vốn × lượng) chỉ người xem được giá nhập thấy ⇒ đọc qua Master */
+  const asMaster = async (kind: 'spoilages' | 'internal-uses', id: string) =>
+    ok(await e.master.get(`/admin/${kind}/${id}`));
   const ledgerOk = async () => expect(await e.db.q('SELECT * FROM core.stock_reconcile()')).toEqual([]);
   /** cùng truy vấn cảnh báo pendingSpoilage của lệnh đối soát */
   const pending = async () =>
@@ -145,7 +148,10 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     );
     expect(s.photos).toEqual([expect.objectContaining({ file_id: pic, line_id: s.lines[0]?.id })]);
     s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
-    expect(s).toMatchObject({ status: 'PENDING_APPROVAL', total_value: 2000000 });
+    // cửa hàng trưởng không thấy giá trị (chia lượng ra giá nhập); Master thấy
+    expect(s).toMatchObject({ status: 'PENDING_APPROVAL', can_see_value: false, total_value: null });
+    expect(s.lines.every((l) => l.value_amount === null)).toBe(true);
+    expect(await asMaster('spoilages', s.id)).toMatchObject({ can_see_value: true, total_value: 2000000 });
     // người tạo không tự duyệt; cửa hàng trưởng khác vượt hạn mức; Master duyệt
     expect(err(await sm.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
       403,
@@ -205,7 +211,7 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     };
     const a = await mk();
     const c = await mk();
-    expect(a.total_value).toBe(90000);
+    expect((await asMaster('spoilages', a.id)).total_value).toBe(90000);
     ok(await sm2.post(`/admin/spoilages/${a.id}/approve`, { version: a.version }));
     expect(await bal(b)).toBe(1000);
     expect(err(await sm2.post(`/admin/spoilages/${c.id}/approve`, { version: c.version }))).toEqual([
@@ -245,7 +251,8 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     );
     expect(u.code).toMatch(/^XD\d{6}-\d+$/);
     u = ok(await sm.post(`/admin/internal-uses/${u.id}/submit`, { version: u.version }));
-    expect(u).toMatchObject({ status: 'PENDING_APPROVAL', total_value: 100000 });
+    expect(u).toMatchObject({ status: 'PENDING_APPROVAL', total_value: null });
+    expect((await asMaster('internal-uses', u.id)).total_value).toBe(100000);
     u = ok(await sm2.post(`/admin/internal-uses/${u.id}/approve`, { version: u.version }));
     expect(await bal(b)).toBe(4000);
     expect(
@@ -628,12 +635,13 @@ describe('Hủy hàng + dùng nội bộ (CP06 lát 5)', () => {
     const pending = await stock(plum, 2000, null);
     let s = await draft(sm, priced, 500);
     s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
-    expect(s.total_value).toBe(20000);
+    expect((await asMaster('spoilages', s.id)).total_value).toBe(20000);
     s = ok(await sm2.post(`/admin/spoilages/${s.id}/reject`, { version: s.version, reason: 'Thêm lô' }));
     s = ok(await sm.post(`/admin/spoilages/${s.id}/lines`, { version: s.version, batch_id: pending, qty_g: 300 }));
     s = ok(await sm.post(`/admin/spoilages/${s.id}/submit`, { version: s.version }));
-    expect(s.total_value).toBeNull();
-    expect(s.lines.map((l) => l.value_amount)).toEqual(expect.arrayContaining([20000, null]));
+    const m = await asMaster('spoilages', s.id);
+    expect(m.total_value).toBeNull(); // có lô chờ giá
+    expect(m.lines.map((l) => l.value_amount)).toEqual(expect.arrayContaining([20000, null]));
     expect(err(await sm2.post(`/admin/spoilages/${s.id}/approve`, { version: s.version }))).toEqual([
       403,
       'ACTION_FORBIDDEN',

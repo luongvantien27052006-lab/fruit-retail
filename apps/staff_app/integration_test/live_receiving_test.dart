@@ -122,7 +122,7 @@ void main() {
         await t.enterText(find.byKey(const Key('rcv_gross')), '15220');
         await t.ensureVisible(find.byKey(const Key('rcv_add')));
         await t.tap(find.byKey(const Key('rcv_add')));
-        await _until(t, find.textContaining('tịnh 14,62 kg'));
+        await _until(t, find.textContaining('tịnh 14,62 ki-lô-gam'));
 
         await t.ensureVisible(find.byKey(const Key('rcv_complete')));
         await t.tap(find.byKey(const Key('rcv_complete')));

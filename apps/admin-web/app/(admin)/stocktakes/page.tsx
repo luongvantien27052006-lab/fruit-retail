@@ -8,6 +8,7 @@ import {
   APPROVAL_STATUS_VI,
   locLabel,
   qty,
+  qtyDims,
   type ApprovalStatus,
   type Stocktake,
   type StocktakeLine,
@@ -228,7 +229,13 @@ function StocktakeDetail({
   const a = useAction();
   const lines = s.lines ?? [];
   const draft = s.status === 'DRAFT';
-  const reload = async (g: Group = group) => onChanged(await bff<Stocktake>(`${base}/${s.id}?group=${g}`));
+  /** đổi nhóm liên tiếp: chỉ nhận kết quả của lần tải sau cùng (không hiện dòng của nhóm cũ dưới ô chọn nhóm mới) */
+  const reloadSeq = useRef(0);
+  const reload = async (g: Group = group) => {
+    const n = ++reloadSeq.current;
+    const x = await bff<Stocktake>(`${base}/${s.id}?group=${g}`);
+    if (n === reloadSeq.current) onChanged(x);
+  };
   const run = (fn: () => Promise<unknown>) => a.run(() => reloadOnConflict(fn, () => reload()));
   /** thao tác ghi trả phiếu đủ dòng ⇒ tải lại theo nhóm đang lọc */
   const after = async (x: Stocktake) => (group === 'ALL' ? onChanged(x) : reload());
@@ -344,20 +351,24 @@ function StocktakeDetail({
                 {draft && (
                   <td>
                     <form className="row" onSubmit={(e) => count(e, l)}>
-                      <input
-                        name="g"
-                        inputMode="numeric"
-                        placeholder="gam"
-                        size={8}
-                        aria-label={`Số gam đếm lô ${l.batch.code}`}
-                      />
-                      <input
-                        name="u"
-                        inputMode="numeric"
-                        placeholder="đơn vị"
-                        size={6}
-                        aria-label={`Số đơn vị đếm lô ${l.batch.code}`}
-                      />
+                      {qtyDims(l.sku.sale_unit_type).g && (
+                        <input
+                          name="g"
+                          inputMode="numeric"
+                          placeholder="gam"
+                          size={8}
+                          aria-label={`Số gam đếm lô ${l.batch.code}`}
+                        />
+                      )}
+                      {qtyDims(l.sku.sale_unit_type).u && (
+                        <input
+                          name="u"
+                          inputMode="numeric"
+                          placeholder={l.sku.sale_unit_type === 'PIECE_BY_WEIGHT' ? 'số quả' : 'đơn vị'}
+                          size={6}
+                          aria-label={`Số đơn vị đếm lô ${l.batch.code}`}
+                        />
+                      )}
                       <input
                         name="x"
                         maxLength={1000}

@@ -33,8 +33,11 @@ export interface StockRow {
   location: LocRef & { type: string };
   batch: BatchRef & { status: string };
   sku: SkuRef;
-  on_hand_g: number;
-  on_hand_units: number;
+  /** null khi blind_count */
+  on_hand_g: number | null;
+  on_hand_units: number | null;
+  /** lô đang trên phiếu kiểm mù còn mở, người xem không duyệt kiểm kê được ⇒ ẩn số tồn */
+  blind_count?: boolean;
   value?: number | null;
 }
 
@@ -187,6 +190,17 @@ export function qty(g: number | null | undefined, u: number | null | undefined):
   if (u) parts.push(`${u.toLocaleString('vi-VN')} đơn vị`);
   if (parts.length) return parts.join(' · ');
   return g === null && u === null ? '—' : '0';
+}
+
+/**
+ * Chiều số lượng theo kiểu bán (như máy chủ và ứng dụng nhân viên): hàng cân / gói cân ⇒ chỉ gam; hàng cân theo quả ⇒ gam +
+ * số quả; hàng đếm ⇒ chỉ số đơn vị. Chưa biết kiểu ⇒ hiện cả hai.
+ */
+export function qtyDims(t: SaleUnitType | undefined): { g: boolean; u: boolean } {
+  if (!t) return { g: true, u: true };
+  if (t === 'WEIGHT' || t === 'PACK_VARIABLE') return { g: true, u: false };
+  if (t === 'PIECE_BY_WEIGHT') return { g: true, u: true };
+  return { g: false, u: true };
 }
 
 export function locLabel(l: { code: string; name: string }): string {

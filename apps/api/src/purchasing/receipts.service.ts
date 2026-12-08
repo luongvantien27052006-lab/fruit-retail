@@ -1,4 +1,6 @@
 import { assertNotInTransit, postCostChange } from '../inventory/cost-posting';
+import { assertEvidencePhoto, evidenceDownloadUrl, MAX_PHOTOS } from '../inventory/evidence-photo';
+import type { ObjectStorage } from '../infra/object-storage.service';
 import { Inject, Injectable } from '@nestjs/common';
 import { TransactionHost } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
@@ -231,7 +233,69 @@ export class ReceiptsService {
   async get(id: string) {
     const r = await this.tx.goodsReceipt.findUnique({ where: { id }, include: RECEIPT_INCLUDE });
     if (!r || !(await this.scope.hasLocation('receipt:read', r.location))) throw notFound();
-    return this.wire(r);
+    return { ...this.wire(r), photos: await this.photos(r) };
+  }
+
+  // ───────────────────────────── ảnh nhận hàng (NC-43 — CP06 lát 8b) ─────────────────────────────
+
+  /**
+   * Gắn ảnh thùng hàng / chứng từ giao chụp trên máy tính bảng khi nhận (phiếu tạm): người lập phiếu nhận ở vị trí, ảnh của
+   * chính mình, chụp trực tiếp (kiểm như ảnh bằng chứng kho — ADR-014); gắn cho cả phiếu hoặc một dòng; tối đa 20 ảnh.
+   */
+  async attachPhoto(id: string, version: number, fileId: string, lineId: string | undefined, role: 'GOODS' | 'DOCUMENT') {
+    const p = this.principal();
+    const r = await this.lockDraft(id, version);
+    if (lineId !== undefined && !r.lines.some((l) => l.id === lineId))
+      throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng');
+    await assertEvidencePhoto(this.tx, p.userId, fileId, RECEIPT_PHOTO_KINDS, 'ảnh nhận hàng');
+    if ((await this.photos(r)).length >= MAX_PHOTOS)
+      throw invalid(`Một phiếu tối đa ${MAX_PHOTOS} ảnh`, { field: 'file_id' });
+    await this.tx.fileLink.create({
+      data: {
+        ownerType: lineId ? 'goods_receipt_line' : 'goods_receipt',
+        ownerId: lineId ?? id,
+        fileId,
+        role,
+      },
+    });
+    await this.bump(id);
+    const out = await this.load(id);
+    await this.ao.recordAudit({
+      action: 'goods_receipt.photo_add',
+      resourceType: 'goods_receipt',
+      resourceId: id,
+      after: { file: fileId, line: lineId ?? null, role },
+    });
+    return { ...this.wire(out), photos: await this.photos(out) };
+  }
+
+  /** Đường dẫn tải ảnh theo phiếu: người xem được phiếu nhận ở vị trí (receipt:read); ảnh không gắn phiếu này ⇒ 404 */
+  async photoUrl(id: string, fileId: string, storage: ObjectStorage) {
+    const r = await this.tx.goodsReceipt.findUnique({ where: { id }, include: RECEIPT_INCLUDE });
+    if (!r || !(await this.scope.hasLocation('receipt:read', r.location))) throw notFound();
+    return evidenceDownloadUrl(this.tx, storage, fileId, [
+      { ownerType: 'goods_receipt', ownerIds: [r.id] },
+      { ownerType: 'goods_receipt_line', ownerIds: r.lines.map((l) => l.id) },
+    ]);
+  }
+
+  private async photos(r: { id: string; lines: { id: string }[] }) {
+    const links = await this.tx.fileLink.findMany({
+      where: {
+        OR: [
+          { ownerType: 'goods_receipt', ownerId: r.id },
+          { ownerType: 'goods_receipt_line', ownerId: { in: r.lines.map((l) => l.id) } },
+        ],
+      },
+      select: { fileId: true, ownerType: true, ownerId: true, role: true, file: { select: { capturedAt: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return links.map((x) => ({
+      file_id: x.fileId,
+      line_id: x.ownerType === 'goods_receipt_line' ? x.ownerId : null,
+      role: x.role,
+      captured_at: x.file.capturedAt,
+    }));
   }
 
   // ───────────────────────────── phiếu tạm ─────────────────────────────
@@ -1179,6 +1243,8 @@ export class ReceiptsService {
 const num = (v: bigint | null) => (v == null ? null : Number(v));
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 const notFound = () => new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy phiếu nhận');
+/** ảnh nhận hàng: ảnh chứng từ giao / thùng hàng, ảnh cân */
+const RECEIPT_PHOTO_KINDS = ['PHOTO_RECEIPT', 'PHOTO_WEIGHT'];
 const invalid = (message: string, details: Record<string, unknown> = {}) =>
   new AppError('INVALID_REQUEST', message, details);
 const versionConflict = (current: number) =>

@@ -4,6 +4,7 @@ import { MasterOnly, RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { optText, text, uuid } from '../org/org-fields';
 import { ALLOCATION_METHODS, COST_PAYERS } from './allocation';
+import { ObjectStorage } from '../infra/object-storage.service';
 import { DOC_STATUSES, QC_RESULTS, ReceiptsService } from './receipts.service';
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
@@ -59,6 +60,9 @@ const ReceiptUpdate = z
   .strict()
   .refine((b) => Object.keys(b).length > 1, 'cần ít nhất một trường cần sửa');
 const LineAdd = z.object({ version, line: Line }).strict();
+const PhotoAdd = z
+  .object({ version, file_id: uuid, line_id: uuid.optional(), role: z.enum(['GOODS', 'DOCUMENT']).default('GOODS') })
+  .strict();
 const LineUpdate = z
   .object({ version, line: z.object(lineFields).partial().strict() })
   .strict()
@@ -110,7 +114,10 @@ const ReceiptList = z
  */
 @Controller('admin/receipts')
 export class ReceiptsController {
-  constructor(private readonly receipts: ReceiptsService) {}
+  constructor(
+    private readonly receipts: ReceiptsService,
+    private readonly storage: ObjectStorage,
+  ) {}
 
   @RequirePermission('receipt:read')
   @Get()
@@ -170,6 +177,20 @@ export class ReceiptsController {
     @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0) }).strict())) q: { version: number },
   ) {
     return this.receipts.removeLine(id, lineId, q.version);
+  }
+
+  /** Ảnh thùng hàng / chứng từ giao chụp trên máy tính bảng khi nhận (NC-43 — CP06 lát 8b): chỉ phiếu tạm */
+  @RequirePermission('receipt:create')
+  @HttpCode(200)
+  @Post(':id/photos')
+  addPhoto(@Param('id', new ZodPipe(uuid)) id: string, @Body(new ZodPipe(PhotoAdd)) b: z.infer<typeof PhotoAdd>) {
+    return this.receipts.attachPhoto(id, b.version, b.file_id, b.line_id, b.role);
+  }
+
+  @RequirePermission('receipt:read')
+  @Get(':id/photos/:file_id/download-url')
+  photoUrl(@Param('id', new ZodPipe(uuid)) id: string, @Param('file_id', new ZodPipe(uuid)) fileId: string) {
+    return this.receipts.photoUrl(id, fileId, this.storage);
   }
 
   @RequirePermission('receipt:create')

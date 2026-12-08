@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:staff_app/app_controller.dart';
 import 'package:staff_app/core/api_client.dart';
 import 'package:staff_app/core/device_identity.dart';
+import 'package:staff_app/core/photo.dart';
 import 'package:staff_app/main.dart';
 import 'package:staff_app/receiving/receiving.dart';
 
@@ -18,6 +20,9 @@ class FakeReceiving {
   int version = 0;
   int seq = 0;
   bool conflictOnce = false;
+  final presigns = <Map<String, dynamic>>[];
+  final photos = <Map<String, dynamic>>[];
+  int fileSeq = 0;
 
   http.Response ok(Object b) => http.Response(
     jsonEncode(b),
@@ -31,6 +36,7 @@ class FakeReceiving {
   );
 
   Map<String, dynamic> wire() => {...receipt!, 'version': version};
+  Map<String, dynamic> detail() => {...wire(), 'photos': photos};
 
   Future<http.Response?> handle(
     http.Request req,
@@ -108,7 +114,37 @@ class FakeReceiving {
       return ok(wire());
     }
     if (receipt == null) return null;
-    if (req.method == 'GET' && p == '/v1/admin/receipts/r1') return ok(wire());
+    if (req.method == 'POST' && p == '/v1/files/presign') {
+      presigns.add(body!);
+      final id = 'f${++fileSeq}';
+      return ok({
+        'id': id,
+        'upload_url': 'https://files.test/up/$id?sig=1',
+        'method': 'PUT',
+        'headers': {'Content-Type': body['mime']},
+      });
+    }
+    if (req.method == 'POST' &&
+        p.startsWith('/v1/files/') &&
+        p.endsWith('/complete')) {
+      return ok({'id': p.split('/')[3], 'status': 'READY'});
+    }
+    if (req.method == 'GET' && p == '/v1/admin/receipts/r1') {
+      return ok(detail());
+    }
+    if (req.method == 'POST' && p == '/v1/admin/receipts/r1/photos') {
+      if (body!['version'] != version) {
+        return err(409, 'VERSION_CONFLICT', 'Phiếu vừa được người khác sửa');
+      }
+      photos.add({
+        'file_id': body['file_id'],
+        'line_id': null,
+        'role': body['role'],
+        'captured_at': '2026-12-09T08:00:00Z',
+      });
+      version++;
+      return ok(detail());
+    }
     if (req.method == 'POST' && p == '/v1/admin/receipts/r1/lines') {
       if (conflictOnce) {
         conflictOnce = false;
@@ -177,12 +213,15 @@ void main() {
   late FakeApi fake;
   late FakeReceiving rcv;
   late MemoryDeviceStore store;
+  late Future<CapturedPhoto?> Function() capture;
+  final jpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5]);
 
   setUp(() {
     fake = FakeApi()..warehouseId = 'wh1';
     rcv = FakeReceiving();
     fake.extra = rcv.handle;
     store = MemoryDeviceStore();
+    capture = () async => CapturedPhoto(jpeg, DateTime.now());
   });
 
   /// máy tính bảng (Android) đã đăng ký + kích hoạt ⇒ đăng nhập ⇒ màn chính
@@ -198,6 +237,7 @@ void main() {
       store: store,
       platform: 'android',
       idleLock: const Duration(minutes: 5),
+      capture: () => capture(),
     );
     await t.pumpWidget(StaffApp(controller: c));
     await c.init();
@@ -363,6 +403,67 @@ void main() {
       expect(find.text('Đăng nhập nhân viên'), findsOneWidget);
       expect(find.byKey(const Key('rcv_add')), findsNothing);
       expect(find.byKey(const Key('rcv_create')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'ảnh nhận hàng: chụp chứng từ giao + thùng hàng ⇒ tải lên rồi gắn vào phiếu; bỏ chụp ⇒ không gửi gì; thêm dòng vẫn giữ số ảnh',
+    (t) async {
+      final c = await home(t);
+      await t.tap(find.byKey(const Key('open_receiving')));
+      await t.pumpAndSettle();
+      await choose(t, const Key('rcv_supplier'), 'N1 — Vườn nho Ninh Thuận');
+      await choose(t, const Key('rcv_location'), 'LANH — Kho lạnh');
+      await t.tap(find.byKey(const Key('rcv_create')));
+      await t.pumpAndSettle();
+      expect(find.text('Ảnh đã gắn: 0'), findsOneWidget);
+
+      await t.ensureVisible(find.byKey(const Key('rcv_photo_doc')));
+      await t.tap(find.byKey(const Key('rcv_photo_doc')));
+      await t.pumpAndSettle();
+      expect(find.text('Đã gắn ảnh chứng từ giao'), findsOneWidget);
+      expect(find.text('Ảnh đã gắn: 1'), findsOneWidget);
+      final pre = rcv.presigns.single;
+      expect(pre['kind'], 'PHOTO_RECEIPT');
+      expect(pre['capture_source'], 'CAMERA');
+      expect(fake.uploads.single.bodyBytes, jpeg);
+      expect(rcv.photos.single['file_id'], 'f1');
+      expect(rcv.photos.single['role'], 'DOCUMENT');
+
+      // bỏ chụp ⇒ không tải, không gắn, không báo "đã gắn"
+      capture = () async => null;
+      await t.tap(find.byKey(const Key('rcv_photo_goods')));
+      await t.pumpAndSettle();
+      expect(rcv.presigns, hasLength(1));
+      expect(find.textContaining('Đã gắn ảnh'), findsNothing);
+      expect(find.text('Ảnh đã gắn: 1'), findsOneWidget);
+
+      // thêm dòng (phản hồi không kèm danh sách ảnh) ⇒ số ảnh giữ nguyên
+      await t.enterText(find.byKey(const Key('rcv_sku_q')), 'nho');
+      await t.tap(find.byKey(const Key('rcv_sku_search')));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('rcv_gross')), '10000');
+      await t.ensureVisible(find.byKey(const Key('rcv_add')));
+      await t.tap(find.byKey(const Key('rcv_add')));
+      await t.pumpAndSettle();
+      expect(find.text('Đã thêm dòng'), findsOneWidget);
+      expect(find.text('Ảnh đã gắn: 1'), findsOneWidget);
+
+      capture = () async => CapturedPhoto(jpeg, DateTime.now());
+      await t.ensureVisible(find.byKey(const Key('rcv_photo_goods')));
+      await t.tap(find.byKey(const Key('rcv_photo_goods')));
+      await t.pumpAndSettle();
+      expect(find.text('Ảnh đã gắn: 2'), findsOneWidget);
+      expect(rcv.photos.last['role'], 'GOODS');
+
+      // máy ảnh hỏng ⇒ báo lỗi tiếng Việt, không gửi
+      capture = () async => throw CameraUnavailable();
+      await t.tap(find.byKey(const Key('rcv_photo_goods')));
+      await t.pumpAndSettle();
+      expect(rcv.presigns, hasLength(2));
+      expect(find.textContaining('không chụp ảnh được'), findsWidgets);
+      await c.lock(); // dọn đồng hồ tự khóa trước khi test kết thúc
+      await t.pumpAndSettle();
     },
   );
 

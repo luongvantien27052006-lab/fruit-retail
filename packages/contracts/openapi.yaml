@@ -4857,6 +4857,116 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/photos:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminReceiptsIdPhotos
+      tags: [inventory]
+      summary: 'Gắn ảnh thùng hàng / chứng từ giao chụp trên máy tính bảng khi nhận (NC-43)'
+      description: >-
+        Chỉ phiếu tạm; người có receipt:create ở vị trí; ảnh của chính mình, chụp trực tiếp bằng camera của ứng dụng (ảnh nhận hàng hoặc ảnh cân), trong 48 giờ, chưa gắn chứng từ nào; gắn cho cả phiếu hoặc một dòng; tối đa 20 ảnh. Trả chi tiết phiếu kèm ảnh.
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, file_id]
+              additionalProperties: false
+              properties:
+                version:
+                  type: integer
+                  minimum: 0
+                file_id:
+                  type: string
+                  format: uuid
+                line_id:
+                  type: string
+                  format: uuid
+                role:
+                  type: string
+                  enum: [GOODS, DOCUMENT]
+                  default: GOODS
+                  description: 'GOODS: ảnh thùng hàng / hàng; DOCUMENT: ảnh chứng từ giao'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/photos/{file_id}/download-url:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminReceiptsIdPhotosFileIdDownloadUrl
+      tags: [inventory]
+      summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu nhận'
+      description: >-
+        Người xem được phiếu nhận (receipt:read ở vị trí) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404; file chưa sẵn sàng ⇒ 409.
+      x-permission: 'receipt:read'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDownloadUrlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/receipts/{id}/cancel:
     parameters:
       - name: id
@@ -15990,6 +16100,26 @@ components:
           description: 'rỗng khi người xem không có purchase_price:read'
           items:
             $ref: '#/components/schemas/ReceiptCost'
+        photos:
+          description: 'ảnh thùng hàng / chứng từ giao (chỉ ở chi tiết và khi gắn ảnh)'
+          type: array
+          items:
+            type: object
+            required: [file_id, line_id, role, captured_at]
+            additionalProperties: false
+            properties:
+              file_id:
+                type: string
+                format: uuid
+              line_id:
+                type: [string, 'null']
+                format: uuid
+              role:
+                type: string
+                enum: [GOODS, DOCUMENT]
+              captured_at:
+                type: [string, 'null']
+                format: date-time
         lines:
           type: array
           items:

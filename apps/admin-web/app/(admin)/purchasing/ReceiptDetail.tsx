@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '../../../components/Alert';
 import { BatchLabelPrint } from '../../../components/BatchLabelPrint';
+import { PhotoList } from '../../../components/PhotoList';
 import { bff } from '../../../lib/client/api';
 import { dt } from '../../../lib/client/format';
 import {
@@ -42,6 +43,8 @@ export function ReceiptDetail({
   onClose: () => void;
 }) {
   const [r, setR] = useState<Receipt | null>(null);
+  // ảnh chỉ có ở chi tiết / khi gắn ảnh; phản hồi các thao tác sửa không kèm ảnh ⇒ giữ riêng
+  const [photos, setPhotos] = useState<NonNullable<Receipt['photos']>>([]);
   const [containers, setContainers] = useState<ContainerType[]>([]);
   /** null = chưa biết / không có quyền ghi giá nhập (không thêm chi phí được) */
   const [costTypes, setCostTypes] = useState<LandedCostType[] | null>(null);
@@ -52,7 +55,9 @@ export function ReceiptDetail({
   const a = useAction();
 
   const load = useCallback(async () => {
-    setR(await bff<Receipt>(`/api/admin/receipts/${id}`));
+    const x = await bff<Receipt>(`/api/admin/receipts/${id}`);
+    setR(x);
+    setPhotos(x.photos ?? []);
   }, [id]);
   useEffect(() => {
     void a.load(load);
@@ -67,6 +72,7 @@ export function ReceiptDetail({
   const apply = useCallback(
     (x: Receipt) => {
       setR(x);
+      if (x.photos) setPhotos(x.photos);
       onChanged(x);
     },
     [onChanged],
@@ -136,6 +142,16 @@ export function ReceiptDetail({
         {r.invoice_ref ? ` · Hóa đơn: ${r.invoice_ref}` : ''} · Người tạo: {r.created_by.name ?? ''}
         {r.cancel_reason ? ` · Lý do hủy: ${r.cancel_reason}` : ''}
       </p>
+      {photos.length > 0 && (
+        <>
+          <h3>Ảnh nhận hàng (chụp trên máy tính bảng)</h3>
+          <PhotoList
+            photos={photos}
+            base={`/api/admin/receipts/${r.id}/photos`}
+            lineLabel={(lid) => String(r.lines.find((l) => l.id === lid)?.line_no ?? '?')}
+          />
+        </>
+      )}
       {!r.can_see_price && (
         <p className="muted">
           Bạn không có quyền xem giá nhập — dòng không ghi giá sẽ tạo lô "chờ giá", Master Admin nhập giá sau.

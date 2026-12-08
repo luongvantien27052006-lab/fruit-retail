@@ -314,6 +314,8 @@ export interface Receipt {
   can_see_price: boolean;
   costs: ReceiptCost[];
   lines: ReceiptLine[];
+  /** ảnh thùng hàng / chứng từ giao chụp trên máy tính bảng (chỉ ở chi tiết và khi gắn ảnh — NC-43) */
+  photos?: { file_id: string; line_id: string | null; role: 'GOODS' | 'DOCUMENT'; captured_at: string | null }[];
 }
 export interface ReceiptListItem {
   id: string;

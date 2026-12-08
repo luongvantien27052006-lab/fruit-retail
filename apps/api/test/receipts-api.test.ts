@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Client as PgClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { vnDay } from '../src/common/stock-db';
@@ -499,5 +499,84 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
     );
     const c = await e.master.post(`/admin/receipts/${d.id}/cancel`, { version: d.version, reason: 'Nhập nhầm' });
     expect(err(c)).toEqual([422, 'DOCUMENT_HAS_DOWNSTREAM']);
+  });
+  it('NC-43: ảnh thùng hàng / chứng từ gắn phiếu tạm (cả phiếu hoặc dòng) ⇒ chi tiết kèm ảnh; kiểm nguồn ảnh, quyền, trạng thái', async () => {
+    const pic = async (o: { owner?: string; source?: string; kind?: string } = {}) => {
+      const id = randomUUID();
+      const sha = randomBytes(32);
+      await e.db.q(
+        `INSERT INTO core.files (id, kind, mime, storage_key, final_key, declared_bytes, declared_sha256, bytes, sha256, status,
+                                 capture_source, captured_at, created_by, completed_at)
+         VALUES ($1, $2, 'image/jpeg', $3, $4, 100, $5, 100, $5, 'READY', $6, now(), $7, now())`,
+        [
+          id,
+          o.kind ?? 'PHOTO_RECEIPT',
+          `files/t/${id}`,
+          `final/t/${id}`,
+          sha,
+          o.source ?? 'CAMERA',
+          o.owner ?? e.masterId,
+        ],
+      );
+      return id;
+    };
+    const r = await create(e.master, { lines: [crateLine()] });
+    expect(r.status).toBe(201);
+    const add = (b: Record<string, unknown>) => e.master.post(`/admin/receipts/${r.body.id}/photos`, b);
+    // ảnh chọn từ thư viện / ảnh của người khác / sai loại ⇒ từ chối
+    expect(err(await add({ version: r.body.version, file_id: await pic({ source: 'GALLERY' }) }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const sm = await e.storeManager();
+    expect(err(await add({ version: r.body.version, file_id: await pic({ owner: sm.userId }) }))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
+    expect(err(await add({ version: r.body.version, file_id: await pic({ kind: 'PHOTO_PRODUCT' }) }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    expect(err(await add({ version: r.body.version + 3, file_id: await pic() }))).toEqual([409, 'VERSION_CONFLICT']);
+    const doc = await pic();
+    const a = await add({ version: r.body.version, file_id: doc, role: 'DOCUMENT' });
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    expect(schemaErrors('Receipt', a.body)).toEqual([]);
+    const lineId = (a.body as Body).lines[0]?.id as string;
+    const goods = await pic({ kind: 'PHOTO_WEIGHT' });
+    const b = await add({ version: (a.body as Body).version, file_id: goods, line_id: lineId });
+    expect(b.status, JSON.stringify(b.body)).toBe(200);
+    // cửa hàng trưởng (không có quyền phiếu nhận ở kho) không gắn / không thấy phiếu
+    expect(
+      (
+        await sm.post(`/admin/receipts/${r.body.id}/photos`, {
+          version: (b.body as Body).version,
+          file_id: await pic({ owner: sm.userId }),
+        })
+      ).status,
+    ).toBe(403);
+    const det = await e.master.get(`/admin/receipts/${r.body.id}`);
+    expect(schemaErrors('Receipt', det.body)).toEqual([]);
+    expect((det.body as { photos: unknown[] }).photos).toEqual([
+      expect.objectContaining({ file_id: doc, line_id: null, role: 'DOCUMENT' }),
+      expect.objectContaining({ file_id: goods, line_id: lineId, role: 'GOODS' }),
+    ]);
+    // tải ảnh theo phiếu: qua kiểm quyền ⇒ chưa cấu hình kho file (503); ảnh không thuộc phiếu ⇒ 404; người ngoài ⇒ 404
+    const url = (c: Client, f: string) => c.get(`/admin/receipts/${r.body.id}/photos/${f}/download-url`);
+    expect(err(await url(e.master, goods))).toEqual([503, 'CONFIGURATION_NOT_READY']);
+    expect(err(await url(e.master, await pic()))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect(err(await url(sm, goods))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    // hoàn thành ⇒ không gắn thêm
+    const done = await e.master.post(`/admin/receipts/${r.body.id}/complete`, { version: (b.body as Body).version });
+    expect(done.status).toBe(200);
+    expect(err(await add({ version: (done.body as Body).version, file_id: await pic() }))).toEqual([
+      409,
+      'INVALID_STATE_TRANSITION',
+    ]);
+    const audit = await e.db.q(
+      `SELECT count(*)::int AS n FROM audit.logs WHERE action = 'goods_receipt.photo_add' AND resource_id = $1`,
+      [r.body.id],
+    );
+    expect(audit[0]?.['n']).toBe(2);
   });
 });

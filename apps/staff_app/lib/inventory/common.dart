@@ -43,7 +43,11 @@ int? intField(TextEditingController t) {
 }
 
 /// Chụp ⇒ tải lên ⇒ trả mã file (null khi người dùng bỏ chụp). Lỗi camera / tải ⇒ ApiException có thông điệp tiếng Việt.
-Future<String?> captureAndUpload(AppController c, ReceivingApi api) async {
+Future<String?> captureAndUpload(
+  AppController c,
+  ReceivingApi api, {
+  String kind = 'PHOTO_SPOILAGE',
+}) async {
   CapturedPhoto? p;
   try {
     p = await c.capture();
@@ -57,7 +61,7 @@ Future<String?> captureAndUpload(AppController c, ReceivingApi api) async {
     );
   }
   if (p == null) return null;
-  return uploadPhoto(api: c.api, call: api.call, photo: p);
+  return uploadPhoto(api: c.api, call: api.call, photo: p, kind: kind);
 }
 
 /// Cột cuộn được, dựng HẾT nội dung ngay (danh sách ngắn): máy tính bảng xoay ngang vẫn tới được nút cuối.

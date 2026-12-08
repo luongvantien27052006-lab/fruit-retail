@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
 import '../core/api_client.dart';
+import '../inventory/common.dart' show captureAndUpload;
 
 /// 14620 ⇒ "14,62 kg"; dưới 1 kg ⇒ "620 gam"
 String grams(num? g) {
@@ -307,6 +308,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
       if (mounted) {
         setState(() {
           _r = r;
+          _photos = ((r['photos'] as List?) ?? const []).length;
           _containers = ct;
           _error = null;
         });
@@ -322,7 +324,7 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
 
   /// thao tác ghi: chặn bấm đúp; xung đột phiên bản (người khác vừa sửa) ⇒ tải lại rồi báo
   Future<void> _act(
-    Future<Map<String, dynamic>> Function() fn,
+    Future<Map<String, dynamic>?> Function() fn,
     String done,
   ) async {
     if (_busy) return;
@@ -333,9 +335,10 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     });
     try {
       final r = await fn();
-      if (mounted) {
+      if (mounted && r != null) {
         setState(() {
           _r = r;
+          if (r['photos'] is List) _photos = (r['photos'] as List).length;
           _notice = done;
         });
       }
@@ -354,6 +357,19 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
   }
 
   int _searchSeq = 0;
+
+  /// số ảnh đã gắn (chi tiết / gắn ảnh trả danh sách; các thao tác khác không kèm ⇒ giữ số cũ)
+  int _photos = 0;
+
+  Future<void> _photo(String role, String label) => _act(() async {
+    final id = await captureAndUpload(widget.c, api, kind: 'PHOTO_RECEIPT');
+    if (id == null) return null;
+    return api.call('POST', '/admin/receipts/${widget.id}/photos', {
+      'version': _r!['version'],
+      'file_id': id,
+      'role': role,
+    });
+  }, 'Đã gắn ảnh $label');
 
   Future<void> _search() async {
     final q = _q.text.trim();
@@ -543,6 +559,33 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                       ),
                     ),
                   if (lines.isEmpty) const Text('Chưa có dòng hàng'),
+                  // ảnh thùng hàng / chứng từ giao (NC-43) — chỉ chụp trực tiếp, gắn khi phiếu còn tạm
+                  Text(
+                    'Ảnh đã gắn: $_photos',
+                    key: const Key('rcv_photo_count'),
+                  ),
+                  if (draft)
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('rcv_photo_doc'),
+                          onPressed: _busy
+                              ? null
+                              : () => _photo('DOCUMENT', 'chứng từ giao'),
+                          icon: const Icon(Icons.receipt_long_outlined),
+                          label: const Text('Chụp chứng từ giao'),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('rcv_photo_goods'),
+                          onPressed: _busy
+                              ? null
+                              : () => _photo('GOODS', 'thùng hàng'),
+                          icon: const Icon(Icons.photo_camera_outlined),
+                          label: const Text('Chụp thùng hàng'),
+                        ),
+                      ],
+                    ),
                   if (draft) ...[
                     const Divider(height: 32),
                     Text(

@@ -20,7 +20,7 @@ Trạng thái: `CHƯA MỞ` → `ĐANG LÀM` → `CHỜ REVIEW` → `ĐẠT` (ho
 | CP13 | Vùng giao, mặt hàng đẩy, thông báo | CHƯA MỞ | Cần Firebase, Play Console, key bản đồ |
 | CP14 | App người dùng & đơn app | CHƯA MỞ | **Chặn trước khi bật SMS OTP thật (ADR-023 L2):** device attestation (Play Integrity / App Attest) hoặc CAPTCHA khi lượng gửi bất thường, cảnh báo 50–80% trần gửi, hạn mức riêng cho thiết bị đã xác minh — nếu không, ~7 khối IPv6 /48 hoặc ~67 IPv4 làm cạn trần 2000/giờ (DoS đăng nhập khách, tới 20.000 SMS/ngày) |
 | CP15 | Giao hàng: shipper, Ahamove, COD | CHƯA MỞ | Cần Ahamove API key STG |
-| CP16 | Đơn bán sỉ & công nợ | CHƯA MỞ | **NC-30 (Tiến 2026-11-30): làm NGAY SAU CP06** (bán sỉ là kênh chính); giai đoạn đầu cân thực nhập tay, thu tiền ghi tay, giao shipper nhà / khách tự lấy — SePay VA bổ sung ở CP08, Ahamove ở CP15. Cần Tiến: danh sách khách sỉ, nhóm giá sỉ, công nợ đầu kỳ |
+| CP16 | Đơn bán sỉ & công nợ | ĐANG LÀM (mở 2026-12-09, `checkpoints/CP16.md`) | **NC-30 (Tiến 2026-11-30): làm NGAY SAU CP06** (bán sỉ là kênh chính); giai đoạn đầu cân thực nhập tay, thu tiền ghi tay, giao shipper nhà / khách tự lấy — SePay VA bổ sung ở CP08, Ahamove ở CP15. Cần Tiến: danh sách khách sỉ, nhóm giá sỉ, công nợ đầu kỳ |
 | CP17 | Độ chín, giảm giá lô, sơ chế, giỏ quà | CHƯA MỞ | |
 | CP18 | Đặt hàng nhập & bổ sung hàng | CHƯA MỞ | |
 | CP19 | Gia cố & mở rộng toàn chuỗi | CHƯA MỞ | |

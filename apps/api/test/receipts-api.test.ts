@@ -500,26 +500,27 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
     const c = await e.master.post(`/admin/receipts/${d.id}/cancel`, { version: d.version, reason: 'Nhập nhầm' });
     expect(err(c)).toEqual([422, 'DOCUMENT_HAS_DOWNSTREAM']);
   });
+  /** ảnh chụp sẵn trong kho file (READY) — mặc định của Master, chụp bằng camera, loại ảnh nhận hàng */
+  const pic = async (o: { owner?: string; source?: string; kind?: string } = {}) => {
+    const id = randomUUID();
+    const sha = randomBytes(32);
+    await e.db.q(
+      `INSERT INTO core.files (id, kind, mime, storage_key, final_key, declared_bytes, declared_sha256, bytes, sha256, status,
+                               capture_source, captured_at, created_by, completed_at)
+       VALUES ($1, $2, 'image/jpeg', $3, $4, 100, $5, 100, $5, 'READY', $6, now(), $7, now())`,
+      [
+        id,
+        o.kind ?? 'PHOTO_RECEIPT',
+        `files/t/${id}`,
+        `final/t/${id}`,
+        sha,
+        o.source ?? 'CAMERA',
+        o.owner ?? e.masterId,
+      ],
+    );
+    return id;
+  };
   it('NC-43: ảnh thùng hàng / chứng từ gắn phiếu tạm (cả phiếu hoặc dòng) ⇒ chi tiết kèm ảnh; kiểm nguồn ảnh, quyền, trạng thái', async () => {
-    const pic = async (o: { owner?: string; source?: string; kind?: string } = {}) => {
-      const id = randomUUID();
-      const sha = randomBytes(32);
-      await e.db.q(
-        `INSERT INTO core.files (id, kind, mime, storage_key, final_key, declared_bytes, declared_sha256, bytes, sha256, status,
-                                 capture_source, captured_at, created_by, completed_at)
-         VALUES ($1, $2, 'image/jpeg', $3, $4, 100, $5, 100, $5, 'READY', $6, now(), $7, now())`,
-        [
-          id,
-          o.kind ?? 'PHOTO_RECEIPT',
-          `files/t/${id}`,
-          `final/t/${id}`,
-          sha,
-          o.source ?? 'CAMERA',
-          o.owner ?? e.masterId,
-        ],
-      );
-      return id;
-    };
     const r = await create(e.master, { lines: [crateLine()] });
     expect(r.status).toBe(201);
     const add = (b: Record<string, unknown>) => e.master.post(`/admin/receipts/${r.body.id}/photos`, b);
@@ -578,5 +579,60 @@ describe('API phiếu nhận hàng (CP05 lát 2)', () => {
       [r.body.id],
     );
     expect(audit[0]?.['n']).toBe(2);
+  });
+  it('NC-43: ảnh chứng từ giao (in giá nhập) chỉ người xem được giá hoặc chính người chụp thấy; gỡ ảnh của mình; xóa dòng có ảnh ⇒ ghi nhật ký', async () => {
+    const a = await e.storeManager({ grants: ['receipt:read', 'receipt:create'] });
+    const b = await e.storeManager({ grants: ['receipt:read', 'receipt:create'], storeId: a.storeId });
+    const loc = randomUUID();
+    await e.db.q(`INSERT INTO core.locations (id, store_id, type, code, name) VALUES ($1, $2, 'STORAGE', 'KHO', 'Kho')`, [
+      loc,
+      a.storeId,
+    ]);
+    const r = await create(a, { location_id: loc, lines: [crateLine()] });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const id = r.body.id;
+    const lineId = r.body.lines[0]?.id as string;
+    const doc = await pic({ owner: a.userId });
+    const goods = await pic({ owner: a.userId });
+    const onLine = await pic({ owner: a.userId, kind: 'PHOTO_WEIGHT' });
+    let v = r.body.version;
+    for (const [f, extra] of [
+      [doc, { role: 'DOCUMENT' }],
+      [goods, {}],
+      [onLine, { line_id: lineId }],
+    ] as const) {
+      const x = await a.post(`/admin/receipts/${id}/photos`, { version: v, file_id: f, ...extra });
+      expect(x.status, JSON.stringify(x.body)).toBe(200);
+      v = (x.body as Body).version;
+    }
+    const ids = async (c: Client) =>
+      ((await c.get(`/admin/receipts/${id}`)).body as { photos: { file_id: string }[] }).photos.map((x) => x.file_id);
+    expect(await ids(a)).toEqual([doc, goods, onLine]); // người chụp
+    expect(await ids(e.master)).toEqual([doc, goods, onLine]); // có quyền xem giá nhập
+    expect(await ids(b)).toEqual([goods, onLine]); // cùng cửa hàng, không xem được giá
+    const url = (c: Client, f: string) => c.get(`/admin/receipts/${id}/photos/${f}/download-url`);
+    expect(err(await url(b, doc))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect(err(await url(b, goods))).toEqual([503, 'CONFIGURATION_NOT_READY']);
+    expect(err(await url(a, doc))).toEqual([503, 'CONFIGURATION_NOT_READY']);
+
+    // gỡ ảnh: chỉ ảnh do mình chụp; sai phiên bản ⇒ 409
+    const del = (c: Client, f: string, ver: number) => c.delete(`/admin/receipts/${id}/photos/${f}?version=${ver}`);
+    expect(err(await del(b, goods, v))).toEqual([404, 'RESOURCE_NOT_FOUND']);
+    expect(err(await del(a, goods, v + 5))).toEqual([409, 'VERSION_CONFLICT']);
+    const d = await del(a, goods, v);
+    expect(d.status, JSON.stringify(d.body)).toBe(200);
+    expect(schemaErrors('Receipt', d.body)).toEqual([]);
+    expect((d.body as { photos: { file_id: string }[] }).photos.map((x) => x.file_id)).toEqual([doc, onLine]);
+    v = (d.body as Body).version;
+
+    // xóa dòng có ảnh ⇒ ảnh của dòng gỡ theo, nhật ký ghi mã ảnh
+    const rl = await a.delete(`/admin/receipts/${id}/lines/${lineId}?version=${v}`);
+    expect(rl.status, JSON.stringify(rl.body)).toBe(200);
+    expect(await ids(a)).toEqual([doc]);
+    const logs = await e.db.q(
+      `SELECT before FROM audit.logs WHERE action = 'goods_receipt.photo_remove' AND resource_id = $1 ORDER BY at, id`,
+      [id],
+    );
+    expect(logs.map((x) => x['before'])).toEqual([{ file: goods }, { files: [onLine], line: lineId }]);
   });
 });

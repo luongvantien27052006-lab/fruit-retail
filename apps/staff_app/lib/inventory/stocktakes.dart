@@ -233,21 +233,17 @@ class _StocktakeScreenState extends DocState<StocktakeScreen> {
     if (g == null && u == null) {
       if (note.isEmpty) {
         throw FormatException(
-          dim.g
+          _countLocked(l)
+              ? 'Ghi giải trình của dòng $no'
+              : dim.g
               ? 'Ghi số cân được (gam) của dòng $no'
               : 'Ghi số đếm được của dòng $no',
         );
       }
     } else if (dim.g && g == null) {
       throw FormatException('Ghi số cân được (gam) của dòng $no');
-    } else if (dim.u && u == null) {
-      // máy chủ coi số quả bỏ trống là 0 ⇒ lệch giả toàn bộ số quả
-      throw FormatException(
-        dim.g
-            ? 'Ghi cả số quả đếm được của dòng $no'
-            : 'Ghi số đếm được của dòng $no',
-      );
     }
+    // hàng cân theo quả: bỏ trống số quả ⇒ máy chủ giữ số quả theo sổ (không tính lệch quả) — chỉ cân gam là đủ
     final d = await api.call('PATCH', '$_base/lines/${l['id']}', {
       'version': doc!['version'],
       'counted_g': ?g,
@@ -367,6 +363,12 @@ class _StocktakeScreenState extends DocState<StocktakeScreen> {
     );
   }
 
+  /// đếm mù + không thấy tồn sổ ⇒ số đã đếm chỉ người duyệt kiểm kê sửa được (máy chủ chặn); người đếm chỉ ghi giải trình
+  bool _countLocked(Map<String, dynamic> l) =>
+      l['counted_at'] != null &&
+      doc?['blind'] == true &&
+      doc?['can_see_book'] != true;
+
   Widget _line(
     BuildContext context,
     Map<String, dynamic> l,
@@ -392,13 +394,13 @@ class _StocktakeScreenState extends DocState<StocktakeScreen> {
             Text(
               [
                 if (seeBook)
-                  'Tồn sổ ${qty(l['book_g'] as num?, l['book_units'] as num?)}',
+                  'Tồn sổ ${bookText(l['book_g'] as num?, l['book_units'] as num?)}',
                 counted
                     ? 'Đã đếm ${qty(l['counted_g'] as num?, l['counted_units'] as num?)}'
                     : 'Chưa đếm',
                 if (seeBook &&
                     (l['variance_g'] != null || l['variance_units'] != null))
-                  'Lệch ${qty((l['variance_g'] as num? ?? 0).abs(), (l['variance_units'] as num? ?? 0).abs())}'
+                  'Lệch: ${varianceText(l['variance_g'] as num?, l['variance_units'] as num?)}'
                       '${l['within_norm'] == false ? ' (ngoài định mức)' : ''}',
                 if ((l['spoiled_g'] as num? ?? 0) > 0 ||
                     (l['spoiled_units'] as num? ?? 0) > 0)
@@ -408,35 +410,43 @@ class _StocktakeScreenState extends DocState<StocktakeScreen> {
               key: Key('st_line_info_$no'),
             ),
             if (draft) ...[
-              Row(
-                children: [
-                  if (dim.g)
-                    Expanded(
-                      child: TextField(
-                        key: Key('st_g_$no'),
-                        controller: x.g,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: counted
-                              ? 'Cân lại (gam)'
-                              : 'Cân được (gam)',
+              if (_countLocked(l))
+                Text(
+                  'Đếm mù: số đã đếm chỉ người duyệt kiểm kê sửa được — đếm nhầm thì ghi giải trình',
+                  key: Key('st_locked_$no'),
+                )
+              else
+                Row(
+                  children: [
+                    if (dim.g)
+                      Expanded(
+                        child: TextField(
+                          key: Key('st_g_$no'),
+                          controller: x.g,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            labelText: counted
+                                ? 'Cân lại (gam)'
+                                : 'Cân được (gam)',
+                          ),
                         ),
                       ),
-                    ),
-                  if (dim.g && dim.u) const SizedBox(width: 8),
-                  if (dim.u)
-                    Expanded(
-                      child: TextField(
-                        key: Key('st_u_$no'),
-                        controller: x.u,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: dim.g ? 'Số quả đếm được' : 'Số đếm được',
+                    if (dim.g && dim.u) const SizedBox(width: 8),
+                    if (dim.u)
+                      Expanded(
+                        child: TextField(
+                          key: Key('st_u_$no'),
+                          controller: x.u,
+                          keyboardType: TextInputType.number,
+                          decoration: InputDecoration(
+                            labelText: dim.g
+                                ? 'Số quả đếm được (bỏ trống nếu chỉ cân)'
+                                : 'Số đếm được',
+                          ),
                         ),
                       ),
-                    ),
-                ],
-              ),
+                  ],
+                ),
               TextField(
                 key: Key('st_note_$no'),
                 controller: x.note,

@@ -72,7 +72,9 @@ export function ReceiptDetail({
   const apply = useCallback(
     (x: Receipt) => {
       setR(x);
+      // phản hồi không kèm ảnh (vd xóa dòng): bỏ ảnh của dòng không còn trên phiếu (máy chủ đã gỡ theo dòng)
       if (x.photos) setPhotos(x.photos);
+      else setPhotos((ps) => ps.filter((p) => !p.line_id || x.lines.some((l) => l.id === p.line_id)));
       onChanged(x);
     },
     [onChanged],

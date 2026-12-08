@@ -46,6 +46,7 @@ export function PhotoList({
         {photos.map((p, i) => (
           <li key={p.file_id}>
             Ảnh {i + 1}
+            {p.role === 'DOCUMENT' ? ' — chứng từ giao' : p.role === 'GOODS' ? ' — thùng hàng' : ''}
             {p.line_id ? ` (dòng ${lineLabel?.(p.line_id) ?? 'của phiếu'})` : ' (cả phiếu)'} — chụp lúc{' '}
             {dt(p.captured_at)}{' '}
             <button type="button" className="secondary" disabled={busy} onClick={() => void download(p.file_id)}>

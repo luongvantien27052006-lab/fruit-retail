@@ -25,6 +25,8 @@ export interface Photo {
   file_id: string;
   line_id: string | null;
   captured_at: string | null;
+  /** phiếu nhận: GOODS = ảnh thùng hàng, DOCUMENT = ảnh chứng từ giao */
+  role?: 'GOODS' | 'DOCUMENT';
 }
 
 export interface StockRow {

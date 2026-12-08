@@ -187,6 +187,17 @@ export class ReceiptsController {
     return this.receipts.attachPhoto(id, b.version, b.file_id, b.line_id, b.role);
   }
 
+  /** gỡ ảnh gắn nhầm (phiếu tạm; chỉ ảnh do mình chụp) */
+  @RequirePermission('receipt:create')
+  @Delete(':id/photos/:file_id')
+  detachPhoto(
+    @Param('id', new ZodPipe(uuid)) id: string,
+    @Param('file_id', new ZodPipe(uuid)) fileId: string,
+    @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0) }).strict())) q: { version: number },
+  ) {
+    return this.receipts.detachPhoto(id, q.version, fileId);
+  }
+
   @RequirePermission('receipt:read')
   @Get(':id/photos/:file_id/download-url')
   photoUrl(@Param('id', new ZodPipe(uuid)) id: string, @Param('file_id', new ZodPipe(uuid)) fileId: string) {

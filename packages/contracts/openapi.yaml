@@ -4870,7 +4870,7 @@ paths:
       tags: [inventory]
       summary: 'Gắn ảnh thùng hàng / chứng từ giao chụp trên máy tính bảng khi nhận (NC-43)'
       description: >-
-        Chỉ phiếu tạm; người có receipt:create ở vị trí; ảnh của chính mình, chụp trực tiếp bằng camera của ứng dụng (ảnh nhận hàng hoặc ảnh cân), trong 48 giờ, chưa gắn chứng từ nào; gắn cho cả phiếu hoặc một dòng; tối đa 20 ảnh. Trả chi tiết phiếu kèm ảnh.
+        Chỉ phiếu tạm; người có receipt:create ở vị trí; ảnh của chính mình, chụp trực tiếp bằng camera của ứng dụng (ảnh nhận hàng hoặc ảnh cân), trong 48 giờ, chưa gắn chứng từ nào; gắn cho cả phiếu hoặc một dòng; tối đa 20 ảnh. Trả chi tiết phiếu kèm ảnh (ảnh chứng từ giao chỉ hiện cho người có purchase_price:read hoặc chính người chụp — chứng từ thường in giá nhập).
       x-permission: 'receipt:create'
       x-spec-ref: '§21.3.2'
       x-detail-cp: CP06
@@ -4921,6 +4921,58 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/receipts/{id}/photos/{file_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: file_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: deleteAdminReceiptsIdPhotosFileId
+      tags: [inventory]
+      summary: 'Gỡ ảnh gắn nhầm trên phiếu nhận (phiếu tạm, chỉ ảnh do mình chụp)'
+      x-permission: 'receipt:create'
+      x-spec-ref: '§21.3.2'
+      x-detail-cp: CP06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - name: version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2000000000
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/receipts/{id}/photos/{file_id}/download-url:
     parameters:
       - name: id
@@ -4940,7 +4992,7 @@ paths:
       tags: [inventory]
       summary: 'Đường dẫn tải 60 giây cho ảnh gắn trên phiếu nhận'
       description: >-
-        Người xem được phiếu nhận (receipt:read ở vị trí) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp. Ảnh không gắn phiếu này ⇒ 404; file chưa sẵn sàng ⇒ 409.
+        Người xem được phiếu nhận (receipt:read ở vị trí) xem được ảnh gắn trên chính phiếu hoặc dòng của phiếu, kể cả ảnh người khác chụp — trừ ảnh chứng từ giao (DOCUMENT): chỉ người có purchase_price:read hoặc chính người chụp. Ảnh không gắn phiếu này / không được xem ⇒ 404; file chưa sẵn sàng ⇒ 409.
       x-permission: 'receipt:read'
       x-spec-ref: '§21.3.2'
       x-detail-cp: CP06

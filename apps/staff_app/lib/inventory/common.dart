@@ -16,6 +16,27 @@ String qty(num? g, num? u) {
   return parts.isEmpty ? '—' : parts.join(' / ');
 }
 
+/// tồn sổ có thể âm tạm thời (bán trước khi nhập) ⇒ "âm 200 gam"; cả hai bằng 0 ⇒ "0"
+String bookText(num? g, num? u) {
+  String part(num v, String Function(num) f) =>
+      v < 0 ? 'âm ${f(v.abs())}' : f(v);
+  final parts = [
+    if ((g ?? 0) != 0) part(g!, grams),
+    if ((u ?? 0) != 0) part(u!, (v) => '${v.toInt()} đơn vị'),
+  ];
+  return parts.isEmpty ? '0' : parts.join(' / ');
+}
+
+/// lệch = đếm − (sổ − hủy ngay): âm ⇒ "thiếu", dương ⇒ "thừa"; không lệch ⇒ "không lệch"
+String varianceText(num? g, num? u) {
+  String part(num v, String s) => '${v < 0 ? 'thiếu' : 'thừa'} $s';
+  final parts = [
+    if ((g ?? 0) != 0) part(g!, grams(g.abs())),
+    if ((u ?? 0) != 0) part(u!, '${u.abs().toInt()} đơn vị'),
+  ];
+  return parts.isEmpty ? 'không lệch' : parts.join(', ');
+}
+
 /// "2026-12-05" ⇒ "05/12/2026"
 String viDay(Object? d) {
   if (d is! String || d.length < 10) return '—';

@@ -248,7 +248,7 @@ export class ReceiptsService {
     if (lineId !== undefined && !r.lines.some((l) => l.id === lineId))
       throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng');
     await assertEvidencePhoto(this.tx, p.userId, fileId, RECEIPT_PHOTO_KINDS, 'ảnh nhận hàng');
-    if ((await this.photos(r)).length >= MAX_PHOTOS)
+    if ((await this.photoLinks(r)).length >= MAX_PHOTOS)
       throw invalid(`Một phiếu tối đa ${MAX_PHOTOS} ảnh`, { field: 'file_id' });
     await this.tx.fileLink.create({
       data: {
@@ -269,28 +269,81 @@ export class ReceiptsService {
     return { ...this.wire(out), photos: await this.photos(out) };
   }
 
-  /** Đường dẫn tải ảnh theo phiếu: người xem được phiếu nhận ở vị trí (receipt:read); ảnh không gắn phiếu này ⇒ 404 */
+  /**
+   * Gỡ ảnh gắn nhầm (phiếu tạm): chỉ ảnh do chính mình chụp; ghi nhật ký. Ảnh gỡ xong không gắn lại được (mỗi ảnh chỉ gắn
+   * một lần) — chụp lại.
+   */
+  async detachPhoto(id: string, version: number, fileId: string) {
+    const p = this.principal();
+    const r = await this.lockDraft(id, version);
+    const d = await this.tx.fileLink.deleteMany({
+      where: {
+        fileId,
+        file: { createdBy: p.userId },
+        OR: [
+          { ownerType: 'goods_receipt', ownerId: id },
+          { ownerType: 'goods_receipt_line', ownerId: { in: r.lines.map((l) => l.id) } },
+        ],
+      },
+    });
+    if (!d.count) throw new AppError('RESOURCE_NOT_FOUND', 'Ảnh không gắn với phiếu này (hoặc không do bạn chụp)');
+    await this.bump(id);
+    const out = await this.load(id);
+    await this.ao.recordAudit({
+      action: 'goods_receipt.photo_remove',
+      resourceType: 'goods_receipt',
+      resourceId: id,
+      before: { file: fileId },
+    });
+    return { ...this.wire(out), photos: await this.photos(out) };
+  }
+
+  /**
+   * Đường dẫn tải ảnh theo phiếu: người xem được phiếu nhận ở vị trí (receipt:read); ảnh không gắn phiếu này, hoặc ảnh
+   * chứng từ giao (có in giá nhập) mà người xem không có quyền xem giá nhập và không phải người chụp ⇒ 404
+   */
   async photoUrl(id: string, fileId: string, storage: ObjectStorage) {
     const r = await this.tx.goodsReceipt.findUnique({ where: { id }, include: RECEIPT_INCLUDE });
     if (!r || !(await this.scope.hasLocation('receipt:read', r.location))) throw notFound();
+    if (!(await this.photos(r)).some((x) => x.file_id === fileId))
+      throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy ảnh trên chứng từ');
     return evidenceDownloadUrl(this.tx, storage, fileId, [
       { ownerType: 'goods_receipt', ownerIds: [r.id] },
       { ownerType: 'goods_receipt_line', ownerIds: r.lines.map((l) => l.id) },
     ]);
   }
 
-  private async photos(r: { id: string; lines: { id: string }[] }) {
-    const links = await this.tx.fileLink.findMany({
+  /** mọi ảnh gắn phiếu / dòng (kể cả ảnh người xem không được thấy) — để đếm giới hạn, ghi nhật ký khi xóa */
+  private photoLinks(r: { id: string; lines: { id: string }[] }) {
+    return this.tx.fileLink.findMany({
       where: {
         OR: [
           { ownerType: 'goods_receipt', ownerId: r.id },
           { ownerType: 'goods_receipt_line', ownerId: { in: r.lines.map((l) => l.id) } },
         ],
       },
-      select: { fileId: true, ownerType: true, ownerId: true, role: true, file: { select: { capturedAt: true } } },
+      select: {
+        fileId: true,
+        ownerType: true,
+        ownerId: true,
+        role: true,
+        file: { select: { capturedAt: true, createdBy: true } },
+      },
       orderBy: { createdAt: 'asc' },
     });
-    return links.map((x) => ({
+  }
+
+  /**
+   * ảnh người xem được thấy: ảnh chứng từ giao (DOCUMENT — hóa đơn / phiếu giao của nhà cung cấp thường in đơn giá) chỉ
+   * hiện cho người có quyền xem giá nhập hoặc chính người chụp (giữ ẩn giá theo cột — ADR-011)
+   */
+  private async photos(r: { id: string; lines: { id: string }[] }) {
+    const me = this.principal().userId;
+    const seePrice = this.can('purchase_price:read');
+    const links = await this.photoLinks(r);
+    return links
+      .filter((x) => x.role !== 'DOCUMENT' || seePrice || x.file.createdBy === me)
+      .map((x) => ({
       file_id: x.fileId,
       line_id: x.ownerType === 'goods_receipt_line' ? x.ownerId : null,
       role: x.role,
@@ -364,6 +417,7 @@ export class ReceiptsService {
     // §21.3.2: chỉ xóa vật lý phiếu tạm do chính mình tạo
     if (before.createdBy !== this.principal().userId)
       throw new AppError('ACTION_FORBIDDEN', 'Chỉ người tạo được xóa phiếu tạm');
+    const gone = await this.photoLinks(before);
     await this.tx.fileLink.deleteMany({
       where: {
         OR: [
@@ -377,7 +431,7 @@ export class ReceiptsService {
       action: 'goods_receipt.delete',
       resourceType: 'goods_receipt',
       resourceId: id,
-      before: this.auditView(before),
+      before: { ...this.auditView(before), photos: gone.map((x) => x.fileId) },
     });
     return { id, deleted: true };
   }
@@ -449,9 +503,20 @@ export class ReceiptsService {
     const before = await this.lockDraft(id, version);
     if (!before.lines.some((x) => x.id === lineId))
       throw new AppError('RESOURCE_NOT_FOUND', 'Không tìm thấy dòng hàng');
+    const gone = await this.tx.fileLink.findMany({
+      where: { ownerType: 'goods_receipt_line', ownerId: lineId },
+      select: { fileId: true },
+    });
     await this.tx.fileLink.deleteMany({ where: { ownerType: 'goods_receipt_line', ownerId: lineId } });
     await this.tx.goodsReceiptLine.delete({ where: { id: lineId } });
     await this.bump(id);
+    if (gone.length)
+      await this.ao.recordAudit({
+        action: 'goods_receipt.photo_remove',
+        resourceType: 'goods_receipt',
+        resourceId: id,
+        before: { files: gone.map((x) => x.fileId), line: lineId },
+      });
     return this.afterChange(id, 'goods_receipt.line_remove', before);
   }
 

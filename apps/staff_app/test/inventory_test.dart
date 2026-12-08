@@ -10,6 +10,7 @@ import 'package:staff_app/core/api_client.dart';
 import 'package:staff_app/core/device_identity.dart';
 import 'package:staff_app/core/photo.dart';
 import 'package:staff_app/inventory/transfers.dart';
+import 'package:staff_app/inventory/common.dart' show bookText, varianceText;
 import 'package:staff_app/main.dart';
 
 import 'fake_api.dart';
@@ -802,7 +803,7 @@ void main() {
   );
 
   testWidgets(
-    'kiểm kê: đếm mù không thấy tồn sổ; ô theo kiểu bán; cân theo quả phải ghi cả số quả; còn lô chưa đếm ⇒ chặn gửi; bỏ lô ⇒ gửi',
+    'kiểm kê: đếm mù không thấy tồn sổ; ô theo kiểu bán; cân theo quả chỉ cân gam là đủ; đếm mù đã đếm chỉ ghi giải trình; còn lô chưa đếm ⇒ chặn gửi; bỏ lô ⇒ gửi',
     (t) async {
       inv.stocktakes['st9'] = inv.newStocktake('st9', 'KK-9');
       final c = await home(t);
@@ -827,22 +828,25 @@ void main() {
         'counted_g': 1250,
       });
       expect(find.textContaining('Đã đếm 1,25 kg'), findsOneWidget);
-      // ô đã dọn sau khi ghi
-      expect(
-        t.widget<TextField>(find.byKey(const Key('st_g_1'))).controller!.text,
-        isEmpty,
-      );
+      // đếm mù, không thấy tồn sổ: đã đếm ⇒ không còn ô cân lại (máy chủ chỉ cho người duyệt sửa), chỉ ghi giải trình
+      expect(find.byKey(const Key('st_g_1')), findsNothing);
+      expect(find.byKey(const Key('st_locked_1')), findsOneWidget);
+      await tap(t, const Key('st_save_1'));
+      expect(find.text('Ghi giải trình của dòng 1'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('st_note_1')), 'Cân nhầm bì');
+      await tap(t, const Key('st_save_1'));
+      expect(inv.bodies['PATCH /v1/admin/stocktakes/st9/lines/c1'], {
+        'version': 1,
+        'explanation': 'Cân nhầm bì',
+      });
 
+      // bưởi (cân theo quả): chỉ cân gam, bỏ trống số quả ⇒ gửi được, không gửi số quả
       await t.enterText(find.byKey(const Key('st_g_2')), '5900');
-      await tap(t, const Key('st_save_2'));
-      expect(find.text('Ghi cả số quả đếm được của dòng 2'), findsOneWidget);
-      await t.enterText(find.byKey(const Key('st_u_2')), '4');
       await t.enterText(find.byKey(const Key('st_note_2')), 'Một quả dập');
       await tap(t, const Key('st_save_2'));
       expect(inv.bodies['PATCH /v1/admin/stocktakes/st9/lines/c2'], {
-        'version': 1,
+        'version': 2,
         'counted_g': 5900,
-        'counted_units': 4,
         'explanation': 'Một quả dập',
       });
       expect(find.text('Đã đếm 2 / 3 lô'), findsOneWidget);
@@ -859,6 +863,64 @@ void main() {
       await done(t, c);
     },
   );
+
+  testWidgets(
+    'kiểm kê không đếm mù: thấy tồn sổ (kể cả âm), lệch ghi rõ thiếu / thừa; đã đếm vẫn cân lại được; ghi số quả mà thiếu gam ⇒ chặn',
+    (t) async {
+      final st = inv.newStocktake('st7', 'KK-7')
+        ..['blind'] = false
+        ..['can_see_book'] = true;
+      final ls = (st['lines'] as List).cast<Map<String, dynamic>>();
+      ls[0].addAll({
+        'book_g': 1450,
+        'counted_g': 1250,
+        'counted_units': 0,
+        'variance_g': -200,
+        'variance_units': 0,
+        'within_norm': false,
+        'counted_at': '2026-12-03T10:00:00Z',
+      });
+      ls[1].addAll({'book_g': -300, 'book_units': 2});
+      ls[2].addAll({
+        'book_units': 10,
+        'counted_units': 11,
+        'variance_g': 0,
+        'variance_units': 1,
+        'counted_at': '2026-12-03T10:00:00Z',
+      });
+      inv.stocktakes['st7'] = st;
+      final c = await home(t);
+      await tap(t, const Key('open_stocktakes'));
+      await tap(t, const Key('st_item_KK-7'));
+      expect(
+        find.textContaining('Lệch: thiếu 200 gam (ngoài định mức)'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Lệch: thừa 1 đơn vị'), findsOneWidget);
+      expect(
+        find.textContaining('Tồn sổ âm 300 gam / 2 đơn vị'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('st_locked_1')), findsNothing);
+      expect(find.byKey(const Key('st_g_1')), findsOneWidget);
+
+      await t.enterText(find.byKey(const Key('st_u_2')), '3');
+      await tap(t, const Key('st_save_2'));
+      expect(find.text('Ghi số cân được (gam) của dòng 2'), findsOneWidget);
+      expect(
+        inv.bodies.containsKey('PATCH /v1/admin/stocktakes/st7/lines/c2'),
+        isFalse,
+      );
+      await done(t, c);
+    },
+  );
+
+  test('chữ tồn sổ / lệch', () {
+    expect(bookText(0, 0), '0');
+    expect(bookText(-1500, null), 'âm 1,5 kg');
+    expect(varianceText(0, 0), 'không lệch');
+    expect(varianceText(-200, 3), 'thiếu 200 gam, thừa 3 đơn vị');
+  });
 
   testWidgets(
     'kiểm kê: tạo phiếu mới (đếm mù mặc định) ⇒ mở; phiếu của người khác chỉ xem; xóa phiếu',

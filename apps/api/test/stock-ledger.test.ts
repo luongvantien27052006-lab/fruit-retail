@@ -3,6 +3,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../src/generated/prisma/client';
 import { addDays, vnDay } from '../src/common/stock-db';
+import { runReconcile } from '../src/infra/stock-reconcile-run';
 import { reconcile } from '../src/inventory/reconcile';
 import {
   allocate,
@@ -498,11 +499,21 @@ describe('sổ kho trên PostgreSQL thật', () => {
     await db.q(`UPDATE core.inventory_batches SET status = 'DEPLETED' WHERE id = $1`, [b]);
     const r = await reconcile(prisma);
     expect(r.ok).toBe(false);
+    // lệnh đối soát thật (thân lệnh `pnpm --filter @fruit/api reconcile`) dưới role app_rw: lệch ⇒ mã 1 + chi tiết
+    const lines: string[] = [];
+    expect(await runReconcile(db.roleUrl('app_rw'), (x) => lines.push(x), (x) => lines.push(x))).toBe(1);
+    expect(lines.join(' ')).toContain(b);
+    expect(lines.at(-1)).toContain('Sổ kho LỆCH');
+    expect(await runReconcile(undefined, () => undefined, (x) => lines.push(x))).toBe(2);
+    expect(await runReconcile('postgresql://x:y@127.0.0.1:1/none', () => undefined, (x) => lines.push(x))).toBe(2);
     expect(r.batchStatus).toContainEqual(
       expect.objectContaining({ batchId: b, status: 'DEPLETED', expected: 'ACTIVE' }),
     );
     await db.q(`UPDATE core.inventory_batches SET status = 'ACTIVE' WHERE id = $1`, [b]);
     expect((await reconcile(prisma)).ok).toBe(true);
+    const ok: string[] = [];
+    expect(await runReconcile(db.roleUrl('app_rw'), (x) => ok.push(x))).toBe(0);
+    expect(ok.at(-1)).toContain('Sổ kho khớp');
     // cách lệnh đối soát chạy: một transaction REPEATABLE READ chỉ đọc
     const ro = await prisma.$transaction(
       async (tx) => {

@@ -270,8 +270,8 @@ export class ReceiptsService {
   }
 
   /**
-   * Gỡ ảnh gắn nhầm (phiếu tạm): chỉ ảnh do chính mình chụp; ghi nhật ký. Ảnh gỡ xong không gắn lại được (mỗi ảnh chỉ gắn
-   * một lần) — chụp lại.
+   * Gỡ ảnh gắn nhầm (phiếu tạm): chỉ ảnh do chính mình chụp; ghi nhật ký. Ảnh vừa gỡ gắn lại được (đúng phiếu / đúng vai
+   * trò) nếu còn trong 48 giờ kể từ lúc chụp — như ảnh lệch điều chuyển.
    */
   async detachPhoto(id: string, version: number, fileId: string) {
     const p = this.principal();

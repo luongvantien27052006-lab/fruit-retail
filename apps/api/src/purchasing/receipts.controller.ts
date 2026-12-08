@@ -174,7 +174,7 @@ export class ReceiptsController {
   removeLine(
     @Param('id', new ZodPipe(uuid)) id: string,
     @Param('line_id', new ZodPipe(uuid)) lineId: string,
-    @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0) }).strict())) q: { version: number },
+    @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0).max(2_000_000_000) }).strict())) q: { version: number },
   ) {
     return this.receipts.removeLine(id, lineId, q.version);
   }
@@ -193,7 +193,7 @@ export class ReceiptsController {
   detachPhoto(
     @Param('id', new ZodPipe(uuid)) id: string,
     @Param('file_id', new ZodPipe(uuid)) fileId: string,
-    @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0) }).strict())) q: { version: number },
+    @Query(new ZodPipe(z.object({ version: z.coerce.number().int().min(0).max(2_000_000_000) }).strict())) q: { version: number },
   ) {
     return this.receipts.detachPhoto(id, q.version, fileId);
   }

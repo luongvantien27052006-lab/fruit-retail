@@ -9861,13 +9861,48 @@ paths:
       x-detail-cp: CP16
       parameters:
         - $ref: '#/components/parameters/RequestId'
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+            description: 'tên / mã chứa; hoặc số điện thoại đúng'
+        - name: include_archived
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: with_debt
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+            description: 'chỉ khách còn nợ'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            description: 'trang sau: next_after của trang trước (mã khách)'
       responses:
         '200':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesaleCustomerList'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -9893,14 +9928,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PendingBody'
+              $ref: '#/components/schemas/WholesaleCustomerCreateRequest'
       responses:
         '201':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesaleCustomer'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -9938,7 +9973,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesaleCustomer'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -9966,14 +10001,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PendingBody'
+              $ref: '#/components/schemas/WholesaleCustomerUpdateRequest'
       responses:
         '200':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesaleCustomer'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -10000,13 +10035,19 @@ paths:
       x-detail-cp: CP16
       parameters:
         - $ref: '#/components/parameters/RequestId'
+        - name: include_archived
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesalePriceListSummaryList'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -10032,14 +10073,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PendingBody'
+              $ref: '#/components/schemas/WholesalePriceListCreateRequest'
       responses:
         '201':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesalePriceList'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -10077,7 +10118,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesalePriceList'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -10105,14 +10146,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PendingBody'
+              $ref: '#/components/schemas/WholesalePriceListUpdateRequest'
       responses:
         '200':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesalePriceList'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -19611,6 +19652,174 @@ components:
         revoked_sessions:
           type: integer
           minimum: 0
+    WholesaleCustomer:
+      type: object
+      description: >-
+        Khách sỉ (CP16 lát 2). Danh sách: số điện thoại chỉ bản che (`phone` = null), không địa chỉ / ghi chú; chi tiết: đầy
+        đủ. Số dư dương = khách còn nợ, âm = khách trả trước — chỉ đổi qua sổ công nợ.
+      required: [id, code, name, tax_code, price_list_id, price_list_name, credit_limit, payment_terms_days, archived_at,
+        contact_name, phone, phone_masked, address, note, balance_amount, over_credit_limit, version, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, pattern: '^KS[0-9]{4,6}$' }
+        name: { type: string }
+        tax_code: { type: [string, 'null'] }
+        price_list_id: { type: [string, 'null'], format: uuid }
+        price_list_name: { type: [string, 'null'] }
+        credit_limit: { type: [integer, 'null'], description: 'hạn mức công nợ (đồng); null = không giới hạn' }
+        payment_terms_days: { type: integer, minimum: 0, maximum: 365 }
+        archived_at: { type: [string, 'null'], format: date-time }
+        contact_name: { type: [string, 'null'] }
+        phone: { type: [string, 'null'], description: 'E.164; chỉ ở chi tiết' }
+        phone_masked: { type: [string, 'null'] }
+        address: { type: [string, 'null'], description: 'chỉ ở chi tiết' }
+        note: { type: [string, 'null'], description: 'chỉ ở chi tiết' }
+        balance_amount: { type: integer }
+        over_credit_limit: { type: boolean }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    WholesaleCustomerList:
+      type: object
+      required: [items, next_after]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WholesaleCustomer'
+        next_after:
+          type: [string, 'null']
+    WholesaleCustomerCreateRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        contact_name: { type: [string, 'null'], maxLength: 200 }
+        phone: { type: [string, 'null'], minLength: 9, maxLength: 20, description: 'số Việt Nam; lưu dạng E.164' }
+        address: { type: [string, 'null'], maxLength: 500 }
+        tax_code: { type: [string, 'null'], pattern: '^[0-9]{10}(-[0-9]{3})?$' }
+        price_list_id: { type: [string, 'null'], format: uuid }
+        credit_limit: { type: [integer, 'null'], minimum: 0, maximum: 100000000000 }
+        payment_terms_days: { type: integer, minimum: 0, maximum: 365 }
+        note: { type: [string, 'null'], maxLength: 2000 }
+    WholesaleCustomerUpdateRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        contact_name: { type: [string, 'null'], maxLength: 200 }
+        phone: { type: [string, 'null'], minLength: 9, maxLength: 20 }
+        address: { type: [string, 'null'], maxLength: 500 }
+        tax_code: { type: [string, 'null'], pattern: '^[0-9]{10}(-[0-9]{3})?$' }
+        price_list_id: { type: [string, 'null'], format: uuid }
+        credit_limit: { type: [integer, 'null'], minimum: 0, maximum: 100000000000 }
+        payment_terms_days: { type: integer, minimum: 0, maximum: 365 }
+        note: { type: [string, 'null'], maxLength: 2000 }
+        archived: { type: boolean }
+    WholesalePriceItem:
+      type: object
+      description: 'Mặt hàng tính theo cân ⇒ giá / kg; tính theo đơn vị ⇒ giá / đơn vị (đúng một trong hai).'
+      required: [sku_id, sku_code, sku_name, sale_unit_type, price_per_kg, price_per_unit, min_qty_g, min_units]
+      additionalProperties: false
+      properties:
+        sku_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        sku_name: { type: string }
+        sale_unit_type: { type: string }
+        price_per_kg: { type: [integer, 'null'] }
+        price_per_unit: { type: [integer, 'null'] }
+        min_qty_g: { type: integer, minimum: 0 }
+        min_units: { type: integer, minimum: 0 }
+    WholesalePriceItemInput:
+      type: object
+      required: [sku_id]
+      additionalProperties: false
+      properties:
+        sku_id: { type: string, format: uuid }
+        price_per_kg: { type: [integer, 'null'], minimum: 1, maximum: 1000000000 }
+        price_per_unit: { type: [integer, 'null'], minimum: 1, maximum: 1000000000 }
+        min_qty_g: { type: integer, minimum: 0, maximum: 100000000 }
+        min_units: { type: integer, minimum: 0, maximum: 10000000 }
+    WholesalePriceList:
+      type: object
+      required: [id, code, name, note, valid_from, valid_to, version, archived_at, created_at, updated_at,
+        customer_count, items]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, pattern: '^BGS[0-9]{4,6}$' }
+        name: { type: string }
+        note: { type: [string, 'null'] }
+        valid_from: { type: string, format: date }
+        valid_to: { type: [string, 'null'], format: date }
+        version: { type: integer }
+        archived_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        customer_count: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WholesalePriceItem'
+    WholesalePriceListSummaryList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, code, name, valid_from, valid_to, version, archived_at, item_count, customer_count]
+            additionalProperties: false
+            properties:
+              id: { type: string, format: uuid }
+              code: { type: string }
+              name: { type: string }
+              valid_from: { type: string, format: date }
+              valid_to: { type: [string, 'null'], format: date }
+              version: { type: integer }
+              archived_at: { type: [string, 'null'], format: date-time }
+              item_count: { type: integer, minimum: 0 }
+              customer_count: { type: integer, minimum: 0 }
+    WholesalePriceListCreateRequest:
+      type: object
+      required: [name, valid_from]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        note: { type: [string, 'null'], maxLength: 2000 }
+        valid_from: { type: string, format: date }
+        valid_to: { type: [string, 'null'], format: date }
+        items:
+          type: array
+          maxItems: 2000
+          items:
+            $ref: '#/components/schemas/WholesalePriceItemInput'
+    WholesalePriceListUpdateRequest:
+      type: object
+      description: '`items` có mặt ⇒ thay toàn bộ dòng giá; vắng ⇒ giữ nguyên. Lưu trữ bị chặn khi còn khách đang dùng.'
+      required: [version]
+      minProperties: 2
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        note: { type: [string, 'null'], maxLength: 2000 }
+        valid_from: { type: string, format: date }
+        valid_to: { type: [string, 'null'], format: date }
+        archived: { type: boolean }
+        items:
+          type: array
+          maxItems: 2000
+          items:
+            $ref: '#/components/schemas/WholesalePriceItemInput'
     PendingBody:
       type: object
       description: Khung — schema chi tiết được định nghĩa ở CP ghi trong x-detail-cp của route.

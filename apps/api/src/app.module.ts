@@ -11,6 +11,7 @@ import { CatalogModule } from './catalog/catalog.module';
 import { OrgModule } from './org/org.module';
 import { PurchasingModule } from './purchasing/purchasing.module';
 import { InventoryModule } from './inventory/inventory.module';
+import { WholesaleModule } from './wholesale/wholesale.module';
 import { ImportsModule } from './imports/imports.module';
 import { LabelsModule } from './labels/labels.module';
 import { FilesModule } from './files/files.controller';
@@ -129,6 +130,7 @@ export class AppModule {
         OrgModule,
         PurchasingModule,
         InventoryModule,
+        WholesaleModule,
         FilesModule,
         ImportsModule,
         LabelsModule,

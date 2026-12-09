@@ -82,6 +82,7 @@ describe('0001_foundation', () => {
       'prisma/0016_cost_corrections',
       'prisma/0017_direct_complete_guard',
       'prisma/0018_wholesale',
+      'prisma/0019_wholesale_repick',
     ]);
     await expect(
       applySqlMigrations({ url: ownerUrl, dir: SQL_DIR, prismaDir: PRISMA_DIR, env: passwords, log: () => undefined }),

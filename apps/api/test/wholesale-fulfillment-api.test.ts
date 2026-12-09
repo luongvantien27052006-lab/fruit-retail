@@ -350,4 +350,110 @@ describe('Soạn + giao đơn sỉ (CP16 lát 4)', () => {
     ).toEqual([400, 'INVALID_REQUEST']);
     await reconciled();
   });
+
+  it('giữ tồn đã cân cho đơn khác; soạn lại khi lô hỏng / hết hạn trước xuất; đơn không có hàng; phiếu soạn của đơn tạm', async () => {
+    const c = await customer();
+    // nho lô riêng 1 kg để thử giữ tồn
+    const free = await bal(late);
+    let a = await confirmed(c, [{ sku_id: grape, ordered_g: 1000 }]);
+    let b = await confirmed(c, [{ sku_id: grape, ordered_g: 1000 }]);
+    a = await post(a, 'start-picking');
+    b = await post(b, 'start-picking');
+    a = await weigh(a, (a.lines[0] as Line).id, [{ batch_id: late, qty_g: free - 500 }]);
+    // đơn B chỉ còn 500 g chưa ai cân trên lô này
+    const over = await e.master.put(`/admin/wholesale-orders/${b.id}/lines/${(b.lines[0] as Line).id}/picks`, {
+      version: b.version,
+      picks: [{ batch_id: late, qty_g: 600 }],
+    });
+    expect(err(over)).toEqual([422, 'STOCK_INSUFFICIENT']);
+    b = await weigh(b, (b.lines[0] as Line).id, [{ batch_id: late, qty_g: 500 }]);
+    // soạn xong rồi soạn lại: tiền thực xóa, cân lại được, soạn xong chốt lại
+    a = await post(a, 'ready');
+    expect(err(await e.master.post(`/admin/wholesale-orders/${a.id}/repick`, { version: a.version }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    a = await post(a, 'repick', { reason: 'Một phần nho bị dập' });
+    expect(a).toMatchObject({ status: 'PICKING', actual_total: null, actual_subtotal: null });
+    a = await weigh(a, (a.lines[0] as Line).id, [{ batch_id: late, qty_g: 900 }]);
+    a = await post(a, 'ready');
+    expect(a.actual_total).toBe(40500);
+    const logs = await e.db.q(
+      `SELECT after FROM audit.logs WHERE resource_id = $1 AND action = 'wholesale_order.ready' ORDER BY at, id`,
+      [a.id],
+    );
+    expect(logs.at(-1)?.['after']).toMatchObject({ actual_total: 40500 });
+    // phiếu soạn / thao tác soạn: đơn tạm và đơn đã hủy không thấy (thông tin người nhận chỉ trong khâu soạn → giao)
+    const d = await e.master.post('/admin/wholesale-orders', {
+      customer_id: c,
+      location_id: loc,
+      lines: [{ sku_id: grape, ordered_g: 100 }],
+    });
+    expect(err(await e.master.get(`/admin/wholesale-orders/${d.body.id as string}/pick-sheet`))).toEqual([
+      404,
+      'RESOURCE_NOT_FOUND',
+    ]);
+    // đơn không cân được gì ⇒ không soạn xong (hủy thay vì giao đơn rỗng)
+    b = await weigh(b, (b.lines[0] as Line).id, []);
+    expect(err(await e.master.post(`/admin/wholesale-orders/${b.id}/ready`, { version: b.version }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    await e.master.post(`/admin/wholesale-orders/${b.id}/cancel`, { version: b.version, reason: 'Hết hàng' });
+    // lô ngừng bán sau khi soạn xong ⇒ xuất bị chặn, soạn lại đổi lô rồi xuất được
+    const before = await bal(late);
+    await e.db.q(
+      `UPDATE core.inventory_batches SET stop_sell_app_date = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE id = $1`,
+      [late],
+    );
+    const st = await e.master.post(`/admin/wholesale-orders/${a.id}/dispatch`, {
+      version: a.version,
+      delivery_method: 'INTERNAL_SHIPPER',
+    });
+    expect(err(st)).toEqual([409, 'INVALID_STATE_TRANSITION']);
+    expect(await bal(late)).toBe(before);
+    await e.db.q(`UPDATE core.inventory_batches SET stop_sell_app_date = NULL WHERE id = $1`, [late]);
+    a = await post(a, 'repick', { reason: 'Đổi lô' });
+    a = await post(a, 'ready');
+    a = await post(a, 'dispatch', { delivery_method: 'INTERNAL_SHIPPER' });
+    expect(await bal(late)).toBe(before - 900);
+    await reconciled();
+  });
+
+  it('hàng cân theo quả: lấy hết gam phải ghi đủ số quả, lô về hết hàng', async () => {
+    const id = randomUUID();
+    const [p] = await e.db.q(`SELECT product_id FROM core.skus WHERE id = $1`, [grape]);
+    await e.db.q(
+      `INSERT INTO core.skus (id, product_id, sku_code, name, sale_unit_type) VALUES ($1, $2, $3, 'Dứa', 'PIECE_BY_WEIGHT')`,
+      [id, p?.['product_id'], `W-${e.hex()}`],
+    );
+    const supplier = (await e.db.q(`SELECT id FROM core.suppliers LIMIT 1`))[0]?.['id'] as string;
+    const r = await e.master.post('/admin/receipts', {
+      supplier_id: supplier,
+      location_id: loc,
+      lines: [{ sku_id: id, containers: 0, gross_g: 2000, units: 2, invoice_price_per_kg: 10000 }],
+    });
+    const done = await e.master.post(`/admin/receipts/${r.body.id as string}/complete`, { version: r.body.version });
+    const pine = (done.body as { lines: { batch: { id: string } }[] }).lines[0]?.batch.id as string;
+    const pl = await e.master.post('/admin/wholesale-price-lists', {
+      name: `Dứa ${e.hex()}`,
+      valid_from: '2026-01-01',
+      items: [{ sku_id: id, price_per_kg: 20000 }],
+    });
+    const c = await customer({ price_list_id: pl.body.id });
+    let o = await confirmed(c, [{ sku_id: id, ordered_g: 2000 }]);
+    o = await post(o, 'start-picking');
+    const line = (o.lines[0] as Line).id;
+    const bad = await e.master.put(`/admin/wholesale-orders/${o.id}/lines/${line}/picks`, {
+      version: o.version,
+      picks: [{ batch_id: pine, qty_g: 2000, qty_units: 1 }],
+    });
+    expect(err(bad)).toEqual([400, 'INVALID_REQUEST']);
+    o = await weigh(o, line, [{ batch_id: pine, qty_g: 2000, qty_units: 2 }]);
+    o = await post(o, 'ready');
+    o = await post(o, 'dispatch', { delivery_method: 'INTERNAL_SHIPPER' });
+    const [b] = await e.db.q(`SELECT status::text AS s FROM core.inventory_batches WHERE id = $1`, [pine]);
+    expect(b?.['s']).toBe('DEPLETED');
+    await reconciled();
+  });
 });

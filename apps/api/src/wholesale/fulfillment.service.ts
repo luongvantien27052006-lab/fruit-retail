@@ -50,14 +50,20 @@ export class WholesaleFulfillmentService {
     return p;
   }
 
-  private async assertScope(o: Pick<OrderRow, 'location'>) {
+  private async assertScope(o: { location: { storeId: string | null; warehouseId: string | null } }) {
     if (!(await this.scope.hasLocation('wholesale:fulfill', o.location))) throw notFound('Không tìm thấy đơn sỉ');
   }
 
   /** khóa (khách → đơn), kiểm phạm vi + trạng thái */
   private async lockState(id: string, version: number, ...states: OrderRow['status'][]) {
+    // phạm vi kiểm TRƯỚC khi khóa — người ngoài phạm vi không giữ được khóa khách / đơn (nơi xuất không đổi sau đơn tạm)
+    const head = await this.tx.wholesaleOrder.findUnique({
+      where: { id },
+      select: { location: { select: { storeId: true, warehouseId: true } } },
+    });
+    if (!head) throw notFound('Không tìm thấy đơn sỉ');
+    await this.assertScope(head);
     const o = await this.orders.lock(id);
-    await this.assertScope(o);
     if (o.version !== version)
       throw new AppError('VERSION_CONFLICT', 'Đơn vừa được người khác sửa — tải lại rồi thử lại', {
         reason: 'VERSION',
@@ -175,6 +181,8 @@ export class WholesaleFulfillmentService {
     const o = await this.orders.load(id);
     if (!o) throw notFound('Không tìm thấy đơn sỉ');
     await this.assertScope(o);
+    // người soạn / giao chỉ thấy đơn trong khâu soạn → giao (đơn tạm / đã hủy / đã giao xong: không, kể cả thông tin người nhận)
+    if (!(QUEUE as readonly string[]).includes(o.status)) throw notFound('Không tìm thấy đơn sỉ');
     const suggestions: Record<string, unknown>[] = [];
     if (o.status === 'CONFIRMED' || o.status === 'PICKING') {
       const day = isoDate(o.deliveryDate) ?? vnDay();
@@ -251,7 +259,22 @@ export class WholesaleFulfillmentService {
       where: { orderId: id, lineId: { not: lineId }, batchId: { in: ids } },
       _sum: { qtyG: true, qtyUnits: true },
     });
-    const used = new Map(others.map((x) => [x.batchId, { g: x._sum.qtyG ?? 0n, u: x._sum.qtyUnits ?? 0 }]));
+    // + lô đã cân cho đơn sỉ KHÁC đang soạn / soạn xong ở cùng nơi xuất (chưa trừ kho) — giữ mềm, tránh hai đơn cùng
+    // "giữ" một phần tồn rồi đơn sau kẹt lúc xuất
+    const held = await this.tx.wholesaleOrderPick.groupBy({
+      by: ['batchId'],
+      where: {
+        orderId: { not: id },
+        batchId: { in: ids },
+        order: { locationId: o.locationId, status: { in: ['PICKING', 'READY'] } },
+      },
+      _sum: { qtyG: true, qtyUnits: true },
+    });
+    const used = new Map<string, { g: bigint; u: number }>();
+    for (const x of [...others, ...held]) {
+      const d = used.get(x.batchId) ?? { g: 0n, u: 0 };
+      used.set(x.batchId, { g: d.g + (x._sum.qtyG ?? 0n), u: d.u + (x._sum.qtyUnits ?? 0) });
+    }
     const day = isoDate(o.deliveryDate) ?? vnDay();
     let g = 0n;
     let u = 0;
@@ -279,7 +302,13 @@ export class WholesaleFulfillmentService {
       const have = bal.get(x.batch_id) ?? { g: 0n, u: 0 };
       const d = used.get(x.batch_id) ?? { g: 0n, u: 0 };
       if (have.g - d.g < qg || have.u - d.u < qu)
-        throw new AppError('STOCK_INSUFFICIENT', `Lô ${b.code} không đủ tồn ở nơi xuất`, { batch: b.code, field });
+        throw new AppError('STOCK_INSUFFICIENT', `Lô ${b.code} không đủ tồn (kể cả phần đã cân cho đơn khác)`, {
+          batch: b.code,
+          field,
+        });
+      // hàng cân theo quả: lấy hết gam còn lại của lô thì phải ghi hết số quả còn lại (không để "quả không gam")
+      if (line.sku.saleUnitType === 'PIECE_BY_WEIGHT' && have.g - d.g === qg && have.u - d.u > qu)
+        throw invalid(`Lô ${b.code} lấy hết số gam — ghi đủ ${have.u - d.u} quả còn lại`, { field });
       g += qg;
       u += qu;
     });
@@ -316,6 +345,8 @@ export class WholesaleFulfillmentService {
     const unweighed = o.lines.filter((l) => l.actualG === null);
     if (unweighed.length)
       throw invalid(`Còn ${unweighed.length} dòng chưa cân`, { lines: unweighed.map((l) => l.lineNo) });
+    if (o.lines.every((l) => l.actualG === 0n && l.actualUnits === 0))
+      throw invalid('Đơn không có hàng nào được cân — hủy đơn thay vì soạn xong', { field: 'lines' });
     const sub = o.lines.reduce((s, l) => s + (l.amount ?? 0n), 0n);
     const disc = o.discountAmount ?? (sub * BigInt(o.discountBps ?? 0) + 5000n) / 10000n;
     const total = (sub - disc > 0n ? sub - disc : 0n) + o.shippingFee + o.packingFee;
@@ -335,6 +366,21 @@ export class WholesaleFulfillmentService {
     return this.after(id, 'wholesale_order.ready', o);
   }
 
+  /**
+   * Soạn lại (soạn xong → đang soạn): lô hết hạn / ngừng bán / thiếu tồn trước khi xuất, hoặc hàng hỏng sau giao thất bại.
+   * Xóa tiền thực (chốt lại khi soạn xong — T14); lô đã cân giữ nguyên để sửa từng dòng. Chưa trừ kho ở bước này.
+   */
+  async repick(id: string, b: { version: number; reason: string }) {
+    const o = await this.lockState(id, b.version, 'READY');
+    await wholesaleWrite(() =>
+      this.tx.wholesaleOrder.update({
+        where: { id },
+        data: { status: 'PICKING', readyBy: null, actualSubtotal: null, actualTotal: null, version: { increment: 1 } },
+      }),
+    );
+    return this.after(id, 'wholesale_order.repick', o, { reason: b.reason });
+  }
+
   // ───────── xuất + giao ─────────
 
   private async balances(locationId: string, batchIds: string[]) {
@@ -350,12 +396,14 @@ export class WholesaleFulfillmentService {
    * dòng nguồn mới (`source_line_id`) — giao thất bại đảo phát sinh rồi xuất lại không đụng chỉ mục "ghi một lần".
    */
   private async deduct(o: OrderRow) {
-    const picks = await this.picksOf(o.id);
-    const ids = [...new Set(picks.map((x) => x.batchId))];
+    const ids = [...new Set((await this.picksOf(o.id)).map((x) => x.batchId))];
     await lockBatches(this.tx, ids);
+    // đọc lại SAU khóa: trạng thái / hạn dùng / giá lô có thể vừa đổi (nhập giá, loại bỏ lô) — giá vốn phải theo giá mới
+    const picks = await this.picksOf(o.id);
     const bal = await this.balances(o.locationId, ids);
     const day = vnDay();
-    const need = new Map<string, { g: bigint; u: number; code: string }>();
+    const need = new Map<string, { g: bigint; u: number; code: string; pieces: boolean }>();
+    const typeOf = new Map(o.lines.map((l) => [l.id, l.sku.saleUnitType]));
     for (const x of picks) {
       if (
         !usableFor(
@@ -370,12 +418,17 @@ export class WholesaleFulfillmentService {
       )
         throw new AppError(
           'INVALID_STATE_TRANSITION',
-          `Lô ${x.batch.code} đã hết hạn dùng hoặc ngừng bán — cân lại dòng`,
+          `Lô ${x.batch.code} đã hết hạn dùng hoặc ngừng bán — soạn lại đơn rồi cân lại dòng`,
           {
             batch: x.batch.code,
           },
         );
-      const n = need.get(x.batchId) ?? { g: 0n, u: 0, code: x.batch.code };
+      const n = need.get(x.batchId) ?? {
+        g: 0n,
+        u: 0,
+        code: x.batch.code,
+        pieces: typeOf.get(x.lineId) === 'PIECE_BY_WEIGHT',
+      };
       n.g += x.qtyG;
       n.u += x.qtyUnits;
       need.set(x.batchId, n);
@@ -383,7 +436,22 @@ export class WholesaleFulfillmentService {
     for (const [b, n] of need) {
       const have = bal.get(b) ?? { g: 0n, u: 0 };
       if (have.g < n.g || have.u < n.u)
-        throw new AppError('STOCK_INSUFFICIENT', `Lô ${n.code} không đủ tồn ở nơi xuất`, { batch: n.code });
+        throw new AppError(
+          'STOCK_INSUFFICIENT',
+          `Lô ${n.code} không đủ tồn ở nơi xuất — soạn lại đơn rồi cân lại dòng`,
+          {
+            batch: n.code,
+          },
+        );
+      // hàng cân theo quả: không để lô còn quả mà hết gam
+      if (have.g === n.g && have.u > n.u && n.pieces)
+        throw new AppError(
+          'INVALID_STATE_TRANSITION',
+          `Lô ${n.code} sẽ còn quả mà hết gam — soạn lại đơn, ghi đủ số quả`,
+          {
+            batch: n.code,
+          },
+        );
     }
     const p = this.principal();
     const skuOf = new Map(o.lines.map((l) => [l.id, l]));

@@ -13401,6 +13401,52 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/repick:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminWholesaleOrdersIdRepick
+      tags: [admin]
+      summary: 'Soạn lại đơn sỉ (soạn xong → đang soạn, xóa tiền thực, có lý do)'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.3'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4 (review)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleRepickRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/wholesale-orders/{id}/dispatch:
     parameters:
       - name: id
@@ -20722,6 +20768,14 @@ components:
       properties:
         version: { type: integer, minimum: 0 }
         self_pickup: { type: boolean }
+    WholesaleRepickRequest:
+      type: object
+      description: 'Lô hết hạn / ngừng bán / thiếu tồn trước khi xuất, hoặc hàng hỏng sau giao thất bại.'
+      required: [version, reason]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        reason: { type: string, minLength: 3, maxLength: 500 }
     WholesaleDeliveryFailedRequest:
       type: object
       required: [version, reason]

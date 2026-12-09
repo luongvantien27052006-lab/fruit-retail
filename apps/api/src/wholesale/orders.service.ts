@@ -456,6 +456,10 @@ export class WholesaleOrdersService {
       shipping_fee: Number(o.shippingFee),
       packing_fee: Number(o.packingFee),
       estimated_total: n(o.estimatedTotal),
+      actual_subtotal: n(o.actualSubtotal),
+      actual_total: n(o.actualTotal),
+      paid_amount: Number(o.paidAmount),
+      due_date: isoDate(o.dueDate),
       credit_override_reason: o.creditOverrideReason,
       cancel_reason: o.cancelReason,
       lines: o.lines.map((l) => ({
@@ -465,6 +469,9 @@ export class WholesaleOrdersService {
         price_per_kg: n(l.pricePerKg),
         price_per_unit: n(l.pricePerUnit),
         list_price: n(l.listPrice),
+        actual_g: n(l.actualG),
+        actual_units: l.actualUnits,
+        amount: n(l.amount),
       })),
     };
   }

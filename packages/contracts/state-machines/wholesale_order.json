@@ -83,6 +83,13 @@
       "effects": ["RELEASE_HOLD", "REFUND_DEPOSIT_IF_PAID", "REQUIRE_REASON"]
     },
     {
+      "from": "READY",
+      "to": "PICKING",
+      "actors": ["STORE", "WAREHOUSE"],
+      "note": "Soạn lại: lô hết hạn / ngừng bán / thiếu tồn trước khi xuất, hoặc hàng hỏng sau giao thất bại (xóa tiền thực, chốt lại khi soạn xong)",
+      "effects": ["REQUIRE_REASON"]
+    },
+    {
       "from": "DELIVERING",
       "to": "DELIVERED",
       "actors": ["SHIPPER", "COURIER", "STORE"],
@@ -135,7 +142,21 @@
         "PAID"
       ],
       ["DRAFT", "CONFIRMED", "PICKING", "READY", "DELIVERED", "PAID"],
-      ["DRAFT", "CANCELLED"]
+      ["DRAFT", "CANCELLED"],
+      [
+        "DRAFT",
+        "CONFIRMED",
+        "PICKING",
+        "READY",
+        "PICKING",
+        "READY",
+        "DELIVERING",
+        "READY",
+        "PICKING",
+        "READY",
+        "DELIVERED",
+        "PAID"
+      ]
     ],
     "invalid": [
       ["DRAFT", "PICKING"],

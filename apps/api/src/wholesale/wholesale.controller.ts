@@ -333,6 +333,13 @@ export class WholesaleFulfillmentController {
 
   @RequirePermission('wholesale:fulfill')
   @HttpCode(200)
+  @Post('repick')
+  repick(@Param('id', Id) id: string, @Body(new ZodPipe(Failed)) b: z.infer<typeof Failed>) {
+    return this.f.repick(id, b);
+  }
+
+  @RequirePermission('wholesale:fulfill')
+  @HttpCode(200)
   @Post('dispatch')
   dispatch(@Param('id', Id) id: string, @Body(new ZodPipe(Dispatch)) b: z.infer<typeof Dispatch>) {
     return this.f.dispatch(id, b);

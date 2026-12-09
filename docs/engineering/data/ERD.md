@@ -331,7 +331,7 @@ chưa có lệnh của Tiến.
 chứng từ gốc (đơn / phiếu) → `payments` → `push_deals` → `push_deal_zones` → `push_deal_customer_usage` →
 `stock_availability` → `inventory_batches` (FOR UPDATE id tăng dần — hủy chứng từ, sửa giá lô, phiếu trả; CP05) → `stock_balances`
 (location_id, batch_id tăng dần) → `stock_reservations` → số dư (`wholesale_customers`, `shippers`) → `code_sequences` **cuối cùng**.
-Bán sỉ (CP16 lát 1, ngoại lệ có chủ đích): `wholesale_customers` (FOR UPDATE) **trước** `wholesale_orders` → lô → số dư kho → `code_sequences` — phân bổ thu tính lại toàn bộ đơn của khách nên phải giữ khách trước.
+Bán sỉ (CP16 lát 1, ngoại lệ có chủ đích): `wholesale_customers` (`FOR NO KEY UPDATE`, không `FOR UPDATE` — tránh xung đột khóa khóa ngoại) **trước** `wholesale_orders` → lô → số dư kho → `code_sequences` — phân bổ thu tính lại toàn bộ đơn của khách nên phải giữ khách trước.
 Thiết bị (CP05 lát 6a): kích hoạt máy khóa `pos_devices` (FOR UPDATE) → `stores` / `warehouses` (FOR SHARE) → `registers`; lưu trữ cửa hàng / kho tổng khóa dòng của nó (FOR NO KEY UPDATE) rồi đếm máy ACTIVE.
 Sổ kho (CP05, review database lát 2): mọi INSERT `stock_movements` / `supplier_return_lines` lấy ngầm `FOR KEY SHARE` trên
 `inventory_batches` (khóa ngoại) TRƯỚC khi trigger chạm `stock_balances` ⇒ luồng cần **khóa lô `FOR UPDATE`** (hủy chứng

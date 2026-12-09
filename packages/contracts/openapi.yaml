@@ -12871,10 +12871,71 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /admin/wholesale-orders:
+    get:
+      operationId: getAdminWholesaleOrders
+      tags: [admin]
+      summary: 'Danh sách đơn sỉ (mới nhất trước)'
+      x-permission: 'wholesale:read'
+      x-spec-ref: '§9'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 3
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/WholesaleOrderStatus'
+        - name: customer_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 30
+            description: 'mã đơn chứa'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+            description: 'trang sau: next_after của trang trước'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrderList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     post:
       operationId: postAdminWholesaleOrders
       tags: [admin]
-      summary: 'Tạo đơn sỉ'
+      summary: 'Tạo đơn sỉ (đơn tạm)'
       x-permission: 'wholesale:write'
       x-spec-ref: '§9'
       x-detail-cp: CP16
@@ -12886,14 +12947,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PendingBody'
+              $ref: '#/components/schemas/WholesaleOrderCreateRequest'
       responses:
         '201':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesaleOrder'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -12904,6 +12965,115 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminWholesaleOrdersId
+      tags: [admin]
+      summary: 'Chi tiết đơn sỉ (kèm hạn mức công nợ + thiếu tồn khi chưa soạn)'
+      x-permission: 'wholesale:read'
+      x-spec-ref: '§9'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 3
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: patchAdminWholesaleOrdersId
+      tags: [admin]
+      summary: 'Sửa đơn sỉ (đơn tạm: mọi thứ; đã xác nhận: thông tin giao + ghi chú)'
+      x-permission: 'wholesale:write'
+      x-spec-ref: '§9'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 3
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleOrderUpdateRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAdminWholesaleOrdersId
+      tags: [admin]
+      summary: 'Xóa đơn tạm'
+      x-permission: 'wholesale:write'
+      x-spec-ref: '§9'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 3
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -12932,14 +13102,62 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PendingBody'
+              $ref: '#/components/schemas/WholesaleOrderConfirmRequest'
       responses:
         '200':
           description: Thành công
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PendingBody'
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminWholesaleOrdersIdCancel
+      tags: [admin]
+      summary: 'Hủy đơn sỉ trước khi xuất (Master, có lý do)'
+      x-permission: 'wholesale:write'
+      x-spec-ref: '§9.5'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 3
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleOrderCancelRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -19820,6 +20038,237 @@ components:
           maxItems: 2000
           items:
             $ref: '#/components/schemas/WholesalePriceItemInput'
+    WholesaleOrderStatus:
+      type: string
+      enum: [DRAFT, CONFIRMED, PICKING, READY, DELIVERING, DELIVERED, PARTIALLY_PAID, PAID, CANCELLED]
+    WholesaleRef:
+      type: object
+      required: [id, code, name]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+    WholesaleCredit:
+      type: object
+      description: >-
+        Hạn mức công nợ (T15). exposure = số dư + tiền các đơn khác còn mở + tiền đơn này. needs_override = vượt hạn mức
+        hoặc có nợ quá hạn ⇒ xác nhận cần Master kèm lý do.
+      required: [credit_limit, balance_amount, exposure, over_limit, overdue_amount, needs_override]
+      additionalProperties: false
+      properties:
+        credit_limit: { type: [integer, 'null'] }
+        balance_amount: { type: integer }
+        exposure: { type: integer }
+        over_limit: { type: boolean }
+        overdue_amount: { type: integer }
+        needs_override: { type: boolean }
+    WholesaleStockShortage:
+      type: object
+      required: [sku_id, sku_code, sku_name, ordered_g, ordered_units, available_g, available_units]
+      additionalProperties: false
+      properties:
+        sku_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        sku_name: { type: string }
+        ordered_g: { type: integer }
+        ordered_units: { type: integer }
+        available_g: { type: integer }
+        available_units: { type: integer }
+    WholesaleOrderLine:
+      type: object
+      required: [id, line_no, sku_id, sku_code, sku_name, sale_unit_type, sku_unit_id, sku_unit_name, unit_qty, ordered_g,
+        ordered_units, price_per_kg, price_per_unit, list_price, price_overridden, spec_note, estimated_amount, actual_g,
+        actual_units, amount]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        line_no: { type: integer }
+        sku_id: { type: string, format: uuid }
+        sku_code: { type: string }
+        sku_name: { type: string }
+        sale_unit_type: { type: string }
+        sku_unit_id: { type: [string, 'null'], format: uuid }
+        sku_unit_name: { type: [string, 'null'] }
+        unit_qty: { type: [integer, 'null'] }
+        ordered_g: { type: integer }
+        ordered_units: { type: integer }
+        price_per_kg: { type: [integer, 'null'] }
+        price_per_unit: { type: [integer, 'null'] }
+        list_price: { type: [integer, 'null'], description: 'giá bảng giá lúc lên dòng; null = không có giá bảng (nhập tay)' }
+        price_overridden: { type: boolean }
+        spec_note: { type: [string, 'null'] }
+        estimated_amount: { type: integer }
+        actual_g: { type: [integer, 'null'] }
+        actual_units: { type: [integer, 'null'] }
+        amount: { type: [integer, 'null'] }
+    WholesaleOrder:
+      type: object
+      description: >-
+        Đơn sỉ. `credit` + `stock_shortages` có ở chi tiết / xác nhận khi đơn còn tạm hoặc đã xác nhận (chưa soạn). Địa chỉ
+        + số điện thoại người nhận đầy đủ cho người có quyền xem đơn sỉ (cần để giao); nhật ký không chứa.
+      required: [id, code, status, customer, location, delivery_date, delivery_window, delivery_address, recipient_name,
+        recipient_phone, recipient_phone_masked, delivery_method, delivery_party, discount_bps, discount_amount, shipping_fee,
+        packing_fee, ordered_subtotal, estimated_total, actual_subtotal, actual_total, paid_amount, due_date,
+        credit_override_reason, credit_override_by, note, version, created_by, created_at, updated_at, confirmed_at,
+        cancelled_at, cancel_reason, lines]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, pattern: '^DS[0-9]{6}-[0-9]{1,6}$' }
+        status: { $ref: '#/components/schemas/WholesaleOrderStatus' }
+        customer: { $ref: '#/components/schemas/WholesaleRef' }
+        location: { $ref: '#/components/schemas/WholesaleRef' }
+        delivery_date: { type: [string, 'null'], format: date }
+        delivery_window: { type: [string, 'null'] }
+        delivery_address: { type: [string, 'null'] }
+        recipient_name: { type: [string, 'null'] }
+        recipient_phone: { type: [string, 'null'] }
+        recipient_phone_masked: { type: [string, 'null'] }
+        delivery_method: { type: [string, 'null'], enum: [SELF_PICKUP, INTERNAL_SHIPPER, OTHER, null] }
+        delivery_party: { type: [string, 'null'] }
+        discount_bps: { type: [integer, 'null'] }
+        discount_amount: { type: [integer, 'null'] }
+        shipping_fee: { type: integer }
+        packing_fee: { type: integer }
+        ordered_subtotal: { type: integer }
+        estimated_total: { type: [integer, 'null'] }
+        actual_subtotal: { type: [integer, 'null'] }
+        actual_total: { type: [integer, 'null'] }
+        paid_amount: { type: integer }
+        due_date: { type: [string, 'null'], format: date }
+        credit_override_reason: { type: [string, 'null'] }
+        credit_override_by: { type: [string, 'null'], format: uuid }
+        note: { type: [string, 'null'] }
+        version: { type: integer }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        confirmed_at: { type: [string, 'null'], format: date-time }
+        cancelled_at: { type: [string, 'null'], format: date-time }
+        cancel_reason: { type: [string, 'null'] }
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/WholesaleOrderLine'
+        credit:
+          oneOf:
+            - $ref: '#/components/schemas/WholesaleCredit'
+            - type: 'null'
+        stock_shortages:
+          type: array
+          items:
+            $ref: '#/components/schemas/WholesaleStockShortage'
+    WholesaleOrderList:
+      type: object
+      required: [items, next_after]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, code, status, customer, location, delivery_date, estimated_total, actual_total, paid_amount,
+              due_date, version, created_at]
+            additionalProperties: false
+            properties:
+              id: { type: string, format: uuid }
+              code: { type: string }
+              status: { $ref: '#/components/schemas/WholesaleOrderStatus' }
+              customer: { $ref: '#/components/schemas/WholesaleRef' }
+              location: { $ref: '#/components/schemas/WholesaleRef' }
+              delivery_date: { type: [string, 'null'], format: date }
+              estimated_total: { type: [integer, 'null'] }
+              actual_total: { type: [integer, 'null'] }
+              paid_amount: { type: integer }
+              due_date: { type: [string, 'null'], format: date }
+              version: { type: integer }
+              created_at: { type: string, format: date-time }
+        next_after: { type: [string, 'null'] }
+    WholesaleOrderLineInput:
+      type: object
+      description: >-
+        Hàng cân: `ordered_g`; hàng đếm: `ordered_units`. Có `sku_unit_id` + `unit_qty` mà không ghi số gốc ⇒ quy đổi theo
+        hệ số đơn vị. Không ghi giá ⇒ lấy giá bảng giá của khách (phải có và đạt số lượng tối thiểu).
+      required: [sku_id]
+      additionalProperties: false
+      properties:
+        sku_id: { type: string, format: uuid }
+        ordered_g: { type: integer, minimum: 0, maximum: 100000000 }
+        ordered_units: { type: integer, minimum: 0, maximum: 10000000 }
+        sku_unit_id: { type: [string, 'null'], format: uuid }
+        unit_qty: { type: [integer, 'null'], minimum: 1, maximum: 100000 }
+        price_per_kg: { type: [integer, 'null'], minimum: 1, maximum: 1000000000 }
+        price_per_unit: { type: [integer, 'null'], minimum: 1, maximum: 1000000000 }
+        spec_note: { type: [string, 'null'], maxLength: 500 }
+    WholesaleOrderCreateRequest:
+      type: object
+      description: 'Không ghi địa chỉ giao ⇒ dùng địa chỉ của khách.'
+      required: [customer_id, location_id, lines]
+      additionalProperties: false
+      properties:
+        customer_id: { type: string, format: uuid }
+        location_id: { type: string, format: uuid }
+        delivery_date: { type: [string, 'null'], format: date }
+        delivery_window: { type: [string, 'null'], maxLength: 100 }
+        delivery_address: { type: [string, 'null'], maxLength: 500 }
+        recipient_name: { type: [string, 'null'], maxLength: 200 }
+        recipient_phone: { type: [string, 'null'], minLength: 9, maxLength: 20 }
+        delivery_method: { type: [string, 'null'], enum: [SELF_PICKUP, INTERNAL_SHIPPER, OTHER, null] }
+        delivery_party: { type: [string, 'null'], maxLength: 200 }
+        discount_bps: { type: [integer, 'null'], minimum: 1, maximum: 10000 }
+        discount_amount: { type: [integer, 'null'], minimum: 1, maximum: 100000000000 }
+        shipping_fee: { type: integer, minimum: 0, maximum: 1000000000 }
+        packing_fee: { type: integer, minimum: 0, maximum: 1000000000 }
+        note: { type: [string, 'null'], maxLength: 2000 }
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/WholesaleOrderLineInput'
+    WholesaleOrderUpdateRequest:
+      type: object
+      description: 'Đơn tạm: sửa mọi trường, `lines` thay toàn bộ dòng. Đã xác nhận / đang soạn / soạn xong: chỉ thông tin giao + ghi chú.'
+      required: [version]
+      minProperties: 2
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        location_id: { type: string, format: uuid }
+        delivery_date: { type: [string, 'null'], format: date }
+        delivery_window: { type: [string, 'null'], maxLength: 100 }
+        delivery_address: { type: [string, 'null'], maxLength: 500 }
+        recipient_name: { type: [string, 'null'], maxLength: 200 }
+        recipient_phone: { type: [string, 'null'], minLength: 9, maxLength: 20 }
+        delivery_method: { type: [string, 'null'], enum: [SELF_PICKUP, INTERNAL_SHIPPER, OTHER, null] }
+        delivery_party: { type: [string, 'null'], maxLength: 200 }
+        discount_bps: { type: [integer, 'null'], minimum: 1, maximum: 10000 }
+        discount_amount: { type: [integer, 'null'], minimum: 1, maximum: 100000000000 }
+        shipping_fee: { type: integer, minimum: 0, maximum: 1000000000 }
+        packing_fee: { type: integer, minimum: 0, maximum: 1000000000 }
+        note: { type: [string, 'null'], maxLength: 2000 }
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/WholesaleOrderLineInput'
+    WholesaleOrderConfirmRequest:
+      type: object
+      description: 'Vượt hạn mức / có nợ quá hạn ⇒ lần đầu 422 APPROVAL_REQUIRED (details = WholesaleCredit); Master gửi lại kèm lý do.'
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        credit_override_reason: { type: string, minLength: 3, maxLength: 500 }
+    WholesaleOrderCancelRequest:
+      type: object
+      required: [version, reason]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        reason: { type: string, minLength: 3, maxLength: 500 }
     PendingBody:
       type: object
       description: Khung — schema chi tiết được định nghĩa ở CP ghi trong x-detail-cp của route.

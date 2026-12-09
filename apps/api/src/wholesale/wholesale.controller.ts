@@ -1,9 +1,10 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { flag, optText, text, uuid } from '../org/org-fields';
 import { WholesaleCustomersService } from './customers.service';
+import { WholesaleOrdersService } from './orders.service';
 import { PriceListsService } from './price-lists.service';
 
 const Id = new ZodPipe(uuid);
@@ -141,5 +142,122 @@ export class WholesalePriceListsController {
   @Patch(':id')
   update(@Param('id', Id) id: string, @Body(new ZodPipe(PriceListUpdate)) b: z.infer<typeof PriceListUpdate>) {
     return this.lists.update(id, b);
+  }
+}
+
+const OrderLine = z
+  .object({
+    sku_id: uuid,
+    ordered_g: z.number().int().min(0).max(100_000_000).optional(),
+    ordered_units: z.number().int().min(0).max(10_000_000).optional(),
+    sku_unit_id: uuid.nullable().optional(),
+    unit_qty: z.number().int().min(1).max(100_000).nullable().optional(),
+    price_per_kg: money.nullable().optional(),
+    price_per_unit: money.nullable().optional(),
+    spec_note: optText(500),
+  })
+  .strict();
+const orderHeader = {
+  delivery_date: day.nullable().optional(),
+  delivery_window: optText(100),
+  delivery_address: optText(500),
+  recipient_name: optText(200),
+  recipient_phone: Phone.nullable().optional(),
+  delivery_method: z.enum(['SELF_PICKUP', 'INTERNAL_SHIPPER', 'OTHER']).nullable().optional(),
+  delivery_party: optText(200),
+  discount_bps: z.number().int().min(1).max(10_000).nullable().optional(),
+  discount_amount: z.number().int().min(1).max(100_000_000_000).nullable().optional(),
+  shipping_fee: z.number().int().min(0).max(1_000_000_000).optional(),
+  packing_fee: z.number().int().min(0).max(1_000_000_000).optional(),
+  note: optText(2000),
+};
+const OrderCreate = z
+  .object({ customer_id: uuid, location_id: uuid, ...orderHeader, lines: z.array(OrderLine).min(1).max(500) })
+  .strict();
+const OrderUpdate = z
+  .object({
+    version,
+    location_id: uuid.optional(),
+    ...orderHeader,
+    lines: z.array(OrderLine).min(1).max(500).optional(),
+  })
+  .strict()
+  .refine((b) => Object.keys(b).length > 1, 'cần ít nhất một trường');
+const OrderList = z
+  .object({
+    status: z
+      .enum([
+        'DRAFT',
+        'CONFIRMED',
+        'PICKING',
+        'READY',
+        'DELIVERING',
+        'DELIVERED',
+        'PARTIALLY_PAID',
+        'PAID',
+        'CANCELLED',
+      ])
+      .optional(),
+    customer_id: uuid.optional(),
+    q: text(30).optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    after: uuid.optional(),
+  })
+  .strict();
+const Confirm = z
+  .object({
+    version,
+    credit_override_reason: text(500).pipe(z.string().min(3, 'lý do tối thiểu 3 ký tự')).optional(),
+  })
+  .strict();
+const Cancel = z.object({ version, reason: text(500).pipe(z.string().min(3, 'lý do tối thiểu 3 ký tự')) }).strict();
+
+/** /v1/admin/wholesale-orders — đơn sỉ (CP16 lát 3, §9.1–§9.3): lên đơn, xác nhận (hạn mức T15), hủy. */
+@Controller('admin/wholesale-orders')
+export class WholesaleOrdersController {
+  constructor(private readonly orders: WholesaleOrdersService) {}
+
+  @RequirePermission('wholesale:read')
+  @Get()
+  list(@Query(new ZodPipe(OrderList)) q: z.infer<typeof OrderList>) {
+    return this.orders.list(q);
+  }
+
+  @RequirePermission('wholesale:write')
+  @Post()
+  create(@Body(new ZodPipe(OrderCreate)) b: z.infer<typeof OrderCreate>) {
+    return this.orders.create(b);
+  }
+
+  @RequirePermission('wholesale:read')
+  @Get(':id')
+  get(@Param('id', Id) id: string) {
+    return this.orders.get(id);
+  }
+
+  @RequirePermission('wholesale:write')
+  @Patch(':id')
+  update(@Param('id', Id) id: string, @Body(new ZodPipe(OrderUpdate)) b: z.infer<typeof OrderUpdate>) {
+    return this.orders.update(id, b);
+  }
+
+  @RequirePermission('wholesale:write')
+  @Delete(':id')
+  remove(@Param('id', Id) id: string) {
+    return this.orders.remove(id);
+  }
+
+  @RequirePermission('wholesale:write')
+  @HttpCode(200)
+  @Post(':id/confirm')
+  confirm(@Param('id', Id) id: string, @Body(new ZodPipe(Confirm)) b: z.infer<typeof Confirm>) {
+    return this.orders.confirm(id, b);
+  }
+
+  @RequirePermission('wholesale:write')
+  @HttpCode(200)
+  @Post(':id/cancel')
+  cancel(@Param('id', Id) id: string, @Body(new ZodPipe(Cancel)) b: z.infer<typeof Cancel>) {
+    return this.orders.cancel(id, b);
   }
 }

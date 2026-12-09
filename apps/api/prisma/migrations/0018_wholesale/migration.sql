@@ -206,6 +206,9 @@ CREATE INDEX "wholesale_orders_status_created_at_idx" ON "core"."wholesale_order
 CREATE INDEX "wholesale_orders_customer_id_status_idx" ON "core"."wholesale_orders"("customer_id", "status");
 
 -- CreateIndex
+CREATE INDEX "wholesale_orders_customer_id_due_date_idx" ON "core"."wholesale_orders"("customer_id", "due_date");
+
+-- CreateIndex
 CREATE INDEX "wholesale_orders_location_id_status_idx" ON "core"."wholesale_orders"("location_id", "status");
 
 -- CreateIndex
@@ -272,10 +275,10 @@ ALTER TABLE "core"."wholesale_order_picks" ADD CONSTRAINT "wholesale_order_picks
 ALTER TABLE "core"."wholesale_receivables" ADD CONSTRAINT "wholesale_receivables_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "core"."wholesale_customers"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "core"."wholesale_receivables" ADD CONSTRAINT "wholesale_receivables_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "core"."wholesale_orders"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "core"."wholesale_receivables" ADD CONSTRAINT "wholesale_receivables_order_id_fkey" FOREIGN KEY ("order_id") REFERENCES "core"."wholesale_orders"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "core"."wholesale_receivables" ADD CONSTRAINT "wholesale_receivables_reversal_of_id_fkey" FOREIGN KEY ("reversal_of_id") REFERENCES "core"."wholesale_receivables"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "core"."wholesale_receivables" ADD CONSTRAINT "wholesale_receivables_reversal_of_id_fkey" FOREIGN KEY ("reversal_of_id") REFERENCES "core"."wholesale_receivables"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "core"."wholesale_payment_allocations" ADD CONSTRAINT "wholesale_payment_allocations_payment_id_fkey" FOREIGN KEY ("payment_id") REFERENCES "core"."wholesale_receivables"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -285,7 +288,8 @@ ALTER TABLE "core"."wholesale_payment_allocations" ADD CONSTRAINT "wholesale_pay
 
 
 -- ═══════════════════════════════ SQL tay (ADR-020) — CP16 lát 1 ═══════════════════════════════
--- Bán sỉ M16 (§9, §4.7). Thứ tự khóa (ERD §6.2): đơn → lô / số dư (sổ kho) → khách sỉ (số dư công nợ) → code_sequences.
+-- Bán sỉ M16 (§9, §4.7). Thứ tự khóa bán sỉ (ngoại lệ có chủ đích của ERD §6.2): khách sỉ (FOR NO KEY UPDATE) TRƯỚC đơn sỉ
+-- → lô / số dư kho → code_sequences. Mọi giao dịch đụng đơn sỉ / sổ công nợ khóa dòng khách trước (hàm phân bổ khóa lại).
 
 -- ── 1. Ràng buộc dữ liệu ──
 ALTER TABLE core.wholesale_price_lists
@@ -298,6 +302,7 @@ ALTER TABLE core.wholesale_price_items
     AND COALESCE(price_per_kg, price_per_unit) BETWEEN 1 AND 1000000000),
   ADD CONSTRAINT wholesale_price_items_min CHECK (min_qty_g >= 0 AND min_units >= 0);
 
+-- tên người liên hệ / người nhận để chữ thường (ADR-015 chỉ mã hóa số điện thoại + địa chỉ)
 ALTER TABLE core.wholesale_customers
   ADD CONSTRAINT wholesale_customers_code CHECK (code ~ '^KS[0-9]{1,6}$'),
   ADD CONSTRAINT wholesale_customers_name CHECK (length(btrim(name)) BETWEEN 1 AND 200),
@@ -348,6 +353,7 @@ ALTER TABLE core.wholesale_orders
          AND num_nonnulls(dispatched_at, delivered_at, paid_at, due_date) = 0 AND paid_amount = 0
          AND cancel_reason IS NOT NULL AND length(btrim(cancel_reason)) BETWEEN 3 AND 500)));
 
+-- dòng: thành tiền = round_half_up(giá / kg × gam / 1000) hoặc giá / đơn vị × số đơn vị (T14, FR-INV-03, money_weight)
 ALTER TABLE core.wholesale_order_lines
   ADD CONSTRAINT wholesale_order_lines_line_no CHECK (line_no BETWEEN 1 AND 500),
   ADD CONSTRAINT wholesale_order_lines_ordered CHECK (ordered_g >= 0 AND ordered_units >= 0 AND (ordered_g > 0 OR ordered_units > 0)),
@@ -356,13 +362,15 @@ ALTER TABLE core.wholesale_order_lines
     AND COALESCE(price_per_kg, price_per_unit) BETWEEN 1 AND 1000000000
     AND (list_price IS NULL OR list_price BETWEEN 1 AND 1000000000)),
   ADD CONSTRAINT wholesale_order_lines_actual CHECK ((actual_g IS NULL) = (actual_units IS NULL)
-    AND (actual_g IS NULL) = (amount IS NULL) AND COALESCE(actual_g, 0) >= 0 AND COALESCE(actual_units, 0) >= 0
-    AND COALESCE(amount, 0) >= 0),
+    AND (actual_g IS NULL) = (amount IS NULL) AND COALESCE(actual_g, 0) >= 0 AND COALESCE(actual_units, 0) >= 0),
+  ADD CONSTRAINT wholesale_order_lines_amount CHECK (amount IS NULL OR amount = CASE
+    WHEN price_per_kg IS NOT NULL THEN (price_per_kg * actual_g + 500) / 1000
+    ELSE price_per_unit * actual_units END),
   ADD CONSTRAINT wholesale_order_lines_spec CHECK (spec_note IS NULL OR length(spec_note) <= 500);
 ALTER TABLE core.wholesale_order_picks
   ADD CONSTRAINT wholesale_order_picks_qty CHECK (qty_g >= 0 AND qty_units >= 0 AND (qty_g > 0 OR qty_units > 0));
 
--- sổ công nợ: dấu theo loại; đảo = −bản gốc (kiểm trong trigger); phương thức chỉ cho thu / trả lại
+-- sổ công nợ: dấu theo loại; phát sinh chỉ do DB ghi lúc giao xong; đảo = −bản gốc + lý do (kiểm trong trigger)
 ALTER TABLE core.wholesale_receivables
   ADD CONSTRAINT wholesale_receivables_amount CHECK (amount <> 0 AND abs(amount) <= 100000000000),
   ADD CONSTRAINT wholesale_receivables_sign CHECK (CASE entry_type
@@ -371,6 +379,7 @@ ALTER TABLE core.wholesale_receivables
     WHEN 'REFUND' THEN amount > 0 AND order_id IS NULL
     WHEN 'OPENING' THEN order_id IS NULL
     WHEN 'ADJUSTMENT' THEN order_id IS NULL AND note IS NOT NULL AND length(btrim(note)) >= 3
+    WHEN 'REVERSAL' THEN note IS NOT NULL AND length(btrim(note)) >= 3
     ELSE true END),
   ADD CONSTRAINT wholesale_receivables_reversal CHECK ((entry_type = 'REVERSAL') = (reversal_of_id IS NOT NULL)),
   ADD CONSTRAINT wholesale_receivables_method CHECK ((method IS NOT NULL) = (entry_type IN ('PAYMENT', 'REFUND'))),
@@ -407,14 +416,30 @@ END $$;
 CREATE TRIGGER wholesale_price_item_guard BEFORE INSERT OR UPDATE ON core.wholesale_price_items
   FOR EACH ROW EXECUTE FUNCTION core.wholesale_price_item_guard();
 
+-- khách mới: số dư bắt đầu 0 (chỉ sổ công nợ đổi số dư — kể cả công nợ đầu kỳ)
+CREATE OR REPLACE FUNCTION core.wholesale_customer_insert() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$ BEGIN NEW.balance_amount := 0; RETURN NEW; END $$;
+CREATE TRIGGER wholesale_customer_insert BEFORE INSERT ON core.wholesale_customers
+  FOR EACH ROW EXECUTE FUNCTION core.wholesale_customer_insert();
+
 -- ── 3. Đơn sỉ: máy trạng thái (wholesale_order.json) ──
+-- tổng đơn = max(0, tạm tính − chiết khấu) + phí giao + phí đóng gói; chiết khấu theo phần vạn làm tròn nửa lên
+CREATE OR REPLACE FUNCTION core.wholesale_total(p_sub bigint, p_bps integer, p_amt bigint, p_ship bigint, p_pack bigint)
+  RETURNS bigint LANGUAGE sql IMMUTABLE SET search_path = pg_catalog
+AS $$
+  SELECT greatest(0, p_sub - COALESCE(p_amt, (p_sub * COALESCE(p_bps, 0) + 5000) / 10000)) + p_ship + p_pack
+$$;
+GRANT EXECUTE ON FUNCTION core.wholesale_total(bigint, integer, bigint, bigint, bigint) TO app_rw;
+
 -- Nội dung (khách, nơi xuất, dòng) chỉ sửa ở đơn tạm; chiết khấu / phí tới lúc soạn xong; thông tin giao tới lúc xuất.
--- Tiền dự kiến chốt lúc xác nhận; tiền thực lúc soạn xong (T14); hạn trả lúc giao xong. Sau giao xong, trạng thái suy ra từ
--- số đã trả (đã giao / trả một phần / đã trả) — số đã trả chỉ hàm phân bổ ghi (app_rw không có quyền cột).
+-- Tiền dự kiến chốt lúc xác nhận (= Σ giá × số đặt − chiết khấu + phí); tiền thực lúc soạn xong (T14: mọi dòng đã cân,
+-- số thực = Σ lô soạn, tạm tính = Σ thành tiền, tổng theo wholesale_total); hạn trả lúc giao xong. Giao thẳng (không qua
+-- đang giao) chỉ khi khách tự lấy. Sau giao xong, trạng thái suy ra từ số đã trả — số đã trả chỉ hàm phân bổ ghi.
 CREATE OR REPLACE FUNCTION core.wholesale_order_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
-DECLARE terms integer;
+DECLARE terms integer; sub bigint; bad integer; n integer;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     IF OLD.status <> 'DRAFT' THEN
@@ -426,6 +451,7 @@ BEGIN
     IF NEW.status <> 'DRAFT' THEN
       RAISE EXCEPTION 'wholesale_orders: đơn mới phải là đơn tạm' USING ERRCODE = '23514';
     END IF;
+    NEW.paid_amount := 0;
     RETURN NEW;
   END IF;
   IF OLD.status = 'CANCELLED' THEN
@@ -448,6 +474,9 @@ BEGIN
     OR (OLD.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID') AND NEW.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID'))) THEN
     RAISE EXCEPTION 'wholesale_orders: chuyển trạng thái % → % không hợp lệ', OLD.status, NEW.status USING ERRCODE = '23514';
   END IF;
+  IF OLD.status = 'READY' AND NEW.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID') AND NEW.delivery_method IS DISTINCT FROM 'SELF_PICKUP' THEN
+    RAISE EXCEPTION 'wholesale_orders: giao xong ngay khi soạn xong chỉ khi khách tự lấy' USING ERRCODE = '23514';
+  END IF;
   IF OLD.status <> 'DRAFT' AND (NEW.customer_id <> OLD.customer_id OR NEW.location_id <> OLD.location_id) THEN
     RAISE EXCEPTION 'wholesale_orders: không đổi khách / nơi xuất sau đơn tạm' USING ERRCODE = '23514';
   END IF;
@@ -467,15 +496,45 @@ BEGIN
   IF NEW.estimated_total IS DISTINCT FROM OLD.estimated_total AND NOT (NEW.status = 'CONFIRMED' AND OLD.status = 'DRAFT') THEN
     RAISE EXCEPTION 'wholesale_orders: tiền dự kiến chỉ chốt lúc xác nhận' USING ERRCODE = '23514';
   END IF;
+  IF NEW.status = 'CONFIRMED' AND OLD.status = 'DRAFT' THEN
+    SELECT count(*), COALESCE(sum(CASE WHEN price_per_kg IS NOT NULL THEN (price_per_kg * ordered_g + 500) / 1000
+                                       ELSE price_per_unit * ordered_units END), 0)
+      INTO n, sub FROM core.wholesale_order_lines WHERE order_id = NEW.id;
+    IF n = 0 THEN
+      RAISE EXCEPTION 'wholesale_orders: đơn chưa có dòng hàng' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.estimated_total IS DISTINCT FROM core.wholesale_total(sub, NEW.discount_bps, NEW.discount_amount, NEW.shipping_fee, NEW.packing_fee) THEN
+      RAISE EXCEPTION 'wholesale_orders: tiền dự kiến không khớp dòng hàng' USING ERRCODE = '23514';
+    END IF;
+  END IF;
   IF (NEW.actual_total IS DISTINCT FROM OLD.actual_total OR NEW.actual_subtotal IS DISTINCT FROM OLD.actual_subtotal)
      AND NOT (NEW.status = 'READY' AND OLD.status = 'PICKING') THEN
     RAISE EXCEPTION 'wholesale_orders: tiền thực chỉ chốt lúc soạn xong' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status = 'READY' AND OLD.status = 'PICKING' THEN
+    -- T14: mọi dòng đã cân; số thực = Σ lô soạn; tạm tính = Σ thành tiền (thành tiền dòng có CHECK theo giá × cân)
+    SELECT count(*) FILTER (WHERE l.actual_g IS NULL
+             OR l.actual_g <> COALESCE(p.g, 0) OR l.actual_units <> COALESCE(p.u, 0)),
+           COALESCE(sum(l.amount), 0)
+      INTO bad, sub
+      FROM core.wholesale_order_lines l
+      LEFT JOIN (SELECT line_id, sum(qty_g)::bigint AS g, sum(qty_units)::bigint AS u FROM core.wholesale_order_picks
+                  WHERE order_id = NEW.id GROUP BY line_id) p ON p.line_id = l.id
+     WHERE l.order_id = NEW.id;
+    IF bad > 0 THEN
+      RAISE EXCEPTION 'wholesale_orders: còn dòng chưa cân / số thực khác tổng lô soạn' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.actual_subtotal IS DISTINCT FROM sub
+       OR NEW.actual_total IS DISTINCT FROM core.wholesale_total(sub, NEW.discount_bps, NEW.discount_amount, NEW.shipping_fee, NEW.packing_fee) THEN
+      RAISE EXCEPTION 'wholesale_orders: tiền thực không khớp số cân' USING ERRCODE = '23514';
+    END IF;
   END IF;
   IF (NEW.credit_override_by IS DISTINCT FROM OLD.credit_override_by OR NEW.credit_override_reason IS DISTINCT FROM OLD.credit_override_reason)
      AND NOT (OLD.status = 'DRAFT' AND NEW.status IN ('DRAFT', 'CONFIRMED')) THEN
     RAISE EXCEPTION 'wholesale_orders: xác nhận vượt hạn mức chỉ ghi ở đơn tạm / lúc xác nhận' USING ERRCODE = '23514';
   END IF;
-  -- người thực hiện chỉ ghi đúng lúc chuyển bước; giao thất bại (DELIVERING → READY) xóa người / mốc xuất
+  -- người thực hiện chỉ ghi đúng lúc chuyển bước; giao thất bại (DELIVERING → READY) xóa người / mốc xuất — lý do giao thất
+  -- bại ghi ở nhật ký (tầng dịch vụ)
   IF NEW.confirmed_by IS DISTINCT FROM OLD.confirmed_by AND NOT (NEW.status = 'CONFIRMED' AND OLD.status = 'DRAFT') THEN
     RAISE EXCEPTION 'wholesale_orders: người xác nhận chỉ ghi lúc xác nhận' USING ERRCODE = '23514';
   END IF;
@@ -596,26 +655,46 @@ CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON core.wholesale_receivables
 CREATE TRIGGER immutable_truncate BEFORE TRUNCATE ON core.wholesale_receivables
   FOR EACH STATEMENT EXECUTE FUNCTION core.raise_immutable();
 
--- kiểm bút toán (chạy dưới quyền người ghi): đơn thuộc khách; phát sinh = tiền thực của đơn đã giao xong; thu gắn đơn chỉ
--- khi đơn đã xác nhận, chưa hủy; đảo = −bản gốc cùng khách / đơn, không đảo phát sinh / bút toán đảo; ngày ghi ≤ hôm nay
+-- Phát sinh công nợ: DB tự ghi đúng lúc đơn giao xong (= tiền thực, ngày giao theo giờ Việt Nam). Tiền thực 0 ⇒ không ghi.
+CREATE OR REPLACE FUNCTION core.wholesale_invoice_post() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.actual_total > 0 THEN
+    INSERT INTO core.wholesale_receivables (id, customer_id, entry_type, amount, order_id, occurred_on, created_by)
+    VALUES (gen_random_uuid(), NEW.customer_id, 'INVOICE', NEW.actual_total, NEW.id,
+            (NEW.delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, NEW.delivered_by);
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION core.wholesale_invoice_post() FROM PUBLIC;
+CREATE TRIGGER wholesale_invoice_post AFTER UPDATE OF status ON core.wholesale_orders
+  FOR EACH ROW WHEN (NEW.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID') AND OLD.status IN ('READY', 'DELIVERING'))
+  EXECUTE FUNCTION core.wholesale_invoice_post();
+
+-- kiểm bút toán: phát sinh chỉ do hàm trên ghi; đơn thuộc khách; thu gắn đơn chỉ khi đơn đã xác nhận, chưa hủy; đảo =
+-- −bản gốc cùng khách / đơn, không đảo phát sinh / bút toán đảo; ngày ghi ≤ hôm nay, lùi tối đa 31 ngày (trừ đầu kỳ)
 CREATE OR REPLACE FUNCTION core.wholesale_receivable_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
-DECLARE o_customer uuid; o_status core."WholesaleOrderStatus"; o_total bigint;
+DECLARE o_customer uuid; o_status core."WholesaleOrderStatus"; today date := (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
         r_customer uuid; r_type core."ReceivableEntryType"; r_amount bigint; r_order uuid; r_found boolean;
 BEGIN
   NEW.created_at := now();
-  IF NEW.occurred_on > (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN
+  IF NEW.entry_type = 'INVOICE' AND current_user <> (SELECT pg_get_userbyid(p.proowner) FROM pg_proc p
+                                                     WHERE p.oid = 'core.wholesale_invoice_post()'::regprocedure) THEN
+    RAISE EXCEPTION 'wholesale_receivables: phát sinh chỉ ghi tự động lúc giao xong' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.occurred_on > today THEN
     RAISE EXCEPTION 'wholesale_receivables: ngày ghi không được ở tương lai' USING ERRCODE = '23514';
   END IF;
+  IF NEW.entry_type <> 'OPENING' AND NEW.occurred_on < today - 31 THEN
+    RAISE EXCEPTION 'wholesale_receivables: ngày ghi lùi quá 31 ngày' USING ERRCODE = '23514';
+  END IF;
   IF NEW.order_id IS NOT NULL THEN
-    SELECT customer_id, status, actual_total INTO o_customer, o_status, o_total
-      FROM core.wholesale_orders WHERE id = NEW.order_id;
+    SELECT customer_id, status INTO o_customer, o_status FROM core.wholesale_orders WHERE id = NEW.order_id;
     IF o_customer IS DISTINCT FROM NEW.customer_id THEN
       RAISE EXCEPTION 'wholesale_receivables: đơn không thuộc khách' USING ERRCODE = '23514';
-    END IF;
-    IF NEW.entry_type = 'INVOICE' AND (o_status NOT IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID') OR o_total IS DISTINCT FROM NEW.amount) THEN
-      RAISE EXCEPTION 'wholesale_receivables: phát sinh phải bằng tiền thực của đơn đã giao xong' USING ERRCODE = '23514';
     END IF;
     IF NEW.entry_type = 'PAYMENT' AND o_status IN ('DRAFT', 'CANCELLED') THEN
       RAISE EXCEPTION 'wholesale_receivables: không thu cho đơn tạm / đã hủy' USING ERRCODE = '23514';
@@ -645,30 +724,41 @@ REVOKE ALL ON FUNCTION core.wholesale_balance_apply() FROM PUBLIC;
 CREATE TRIGGER wholesale_balance_apply AFTER INSERT ON core.wholesale_receivables
   FOR EACH ROW EXECUTE FUNCTION core.wholesale_balance_apply();
 
--- ── 5. Phân bổ khoản thu cho đơn (tính lại toàn bộ cho một khách) ──
--- Quỹ = các bút toán âm (thu, đầu kỳ / điều chỉnh âm) chưa bị đảo, theo ngày ghi. Thu gắn đơn ⇒ đơn đó trước (tới tiền thực,
--- hoặc tiền dự kiến khi chưa soạn xong — tiền cọc). Phần còn lại trả nợ không theo đơn (đầu kỳ / điều chỉnh dương / trả lại
--- tiền) trước, rồi các đơn đã giao theo ngày giao sớm nhất. Đơn đã hủy không giữ phân bổ (thành tiền khách trả trước).
--- Chạy tự động (trigger bên dưới) sau mỗi bút toán và mỗi lần đơn soạn xong / giao xong / hủy.
--- Thứ tự khóa bán sỉ (ngoại lệ ERD §6.2, ghi ở CP16.md): khách sỉ (FOR UPDATE) TRƯỚC đơn sỉ → lô → số dư kho → mã.
--- Mọi giao dịch đụng đơn sỉ / sổ công nợ PHẢI khóa dòng khách trước; hàm khóa lại (không chờ nếu đã giữ).
+-- ── 5. Phân bổ khoản thu cho đơn (tính lại cho một khách; chạy tự động — trigger bên dưới) ──
+-- Quỹ = bút toán âm chưa bị đảo (thu, đầu kỳ / điều chỉnh âm), theo ngày ghi. Thu gắn đơn ⇒ đơn đó trước (tới tiền thực,
+-- hoặc tiền dự kiến khi chưa soạn xong — tiền cọc). Phần còn lại trả một HÀNG ĐỢI NỢ theo ngày: nợ không theo đơn (đầu kỳ /
+-- điều chỉnh dương / trả lại tiền — ngày ghi) và đơn đã giao (ngày giao), cũ trước. Đơn hủy không giữ phân bổ.
+-- Khóa khách FOR NO KEY UPDATE (không xung đột khóa khóa ngoại khi chèn bút toán / đơn); chỉ cập nhật đơn đổi số đã trả /
+-- trạng thái (tăng phiên bản cho khóa lạc quan).
 CREATE OR REPLACE FUNCTION core.wholesale_allocate(p_customer uuid) RETURNS void
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
-DECLARE f record; o record; avail bigint; take bigint; other_debt bigint; d bigint;
-        dues jsonb := '{}'::jsonb;
+DECLARE f record; avail bigint; take bigint; i integer; ptr integer := 1; qn integer;
+        o_ids uuid[]; o_due bigint[]; q_ref integer[]; q_amt bigint[];
+        a_pay uuid[] := '{}'; a_ord uuid[] := '{}'; a_amt bigint[] := '{}';
 BEGIN
-  PERFORM 1 FROM core.wholesale_customers WHERE id = p_customer FOR UPDATE;
+  PERFORM 1 FROM core.wholesale_customers WHERE id = p_customer FOR NO KEY UPDATE;
   DELETE FROM core.wholesale_payment_allocations a USING core.wholesale_orders w
    WHERE a.order_id = w.id AND w.customer_id = p_customer;
-  FOR o IN SELECT id, COALESCE(actual_total, estimated_total, 0) AS due FROM core.wholesale_orders
-            WHERE customer_id = p_customer AND status NOT IN ('DRAFT', 'CANCELLED') LOOP
-    dues := dues || jsonb_build_object(o.id::text, o.due);
-  END LOOP;
-  -- nợ không theo đơn (bút toán dương, không phải phát sinh đơn, chưa bị đảo)
-  SELECT COALESCE(sum(r.amount), 0) INTO other_debt FROM core.wholesale_receivables r
-   WHERE r.customer_id = p_customer AND r.amount > 0 AND r.entry_type NOT IN ('INVOICE', 'REVERSAL')
-     AND NOT EXISTS (SELECT 1 FROM core.wholesale_receivables x WHERE x.reversal_of_id = r.id);
+  -- đơn nhận được tiền (đã xác nhận, chưa hủy) — chỉ số i trong mảng
+  SELECT COALESCE(array_agg(id ORDER BY id), '{}'), COALESCE(array_agg(COALESCE(actual_total, estimated_total, 0) ORDER BY id), '{}')
+    INTO o_ids, o_due
+    FROM core.wholesale_orders WHERE customer_id = p_customer AND status NOT IN ('DRAFT', 'CANCELLED');
+  -- hàng đợi nợ theo ngày: q_ref = chỉ số đơn (0 = nợ không theo đơn, số tiền ở q_amt)
+  SELECT COALESCE(array_agg(ref ORDER BY d, ts, tie), '{}'), COALESCE(array_agg(amt ORDER BY d, ts, tie), '{}')
+    INTO q_ref, q_amt
+    FROM (
+      SELECT array_position(o_ids, w.id) AS ref, 0::bigint AS amt,
+             (w.delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS d, w.delivered_at AS ts, w.code AS tie
+        FROM core.wholesale_orders w
+       WHERE w.customer_id = p_customer AND w.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID')
+      UNION ALL
+      SELECT 0, r.amount, r.occurred_on, r.created_at, r.id::text
+        FROM core.wholesale_receivables r
+       WHERE r.customer_id = p_customer AND r.amount > 0 AND r.entry_type NOT IN ('INVOICE', 'REVERSAL')
+         AND NOT EXISTS (SELECT 1 FROM core.wholesale_receivables x WHERE x.reversal_of_id = r.id)
+    ) q;
+  qn := COALESCE(array_length(q_ref, 1), 0);
   FOR f IN
     SELECT r.id, -r.amount AS amt, r.order_id FROM core.wholesale_receivables r
      WHERE r.customer_id = p_customer AND r.amount < 0 AND r.entry_type <> 'REVERSAL'
@@ -677,44 +767,51 @@ BEGIN
   LOOP
     avail := f.amt;
     -- 1) đơn được chỉ định
-    IF f.order_id IS NOT NULL AND dues ? f.order_id::text THEN
-      d := (dues ->> f.order_id::text)::bigint;
-      take := least(avail, d);
-      IF take > 0 THEN
-        INSERT INTO core.wholesale_payment_allocations (payment_id, order_id, amount) VALUES (f.id, f.order_id, take);
-        dues := jsonb_set(dues, ARRAY[f.order_id::text], to_jsonb(d - take));
+    IF f.order_id IS NOT NULL THEN
+      i := array_position(o_ids, f.order_id);
+      IF i IS NOT NULL AND o_due[i] > 0 THEN
+        take := least(avail, o_due[i]);
+        a_pay := a_pay || f.id; a_ord := a_ord || f.order_id; a_amt := a_amt || take;
+        o_due[i] := o_due[i] - take;
         avail := avail - take;
       END IF;
     END IF;
-    -- 2) nợ không theo đơn
-    IF avail > 0 AND other_debt > 0 THEN
-      take := least(avail, other_debt);
-      other_debt := other_debt - take;
+    -- 2) hàng đợi nợ, cũ trước (con trỏ chỉ tiến)
+    WHILE avail > 0 AND ptr <= qn LOOP
+      IF q_ref[ptr] = 0 THEN
+        take := least(avail, q_amt[ptr]);
+        q_amt[ptr] := q_amt[ptr] - take;
+        IF q_amt[ptr] = 0 THEN ptr := ptr + 1; END IF;
+      ELSE
+        i := q_ref[ptr];
+        take := least(avail, o_due[i]);
+        IF take > 0 THEN
+          a_pay := a_pay || f.id; a_ord := a_ord || o_ids[i]; a_amt := a_amt || take;
+          o_due[i] := o_due[i] - take;
+        END IF;
+        IF o_due[i] = 0 THEN ptr := ptr + 1; END IF;
+      END IF;
       avail := avail - take;
-    END IF;
-    -- 3) đơn đã giao, giao sớm nhất trước
-    IF avail > 0 THEN
-      FOR o IN SELECT id FROM core.wholesale_orders
-                WHERE customer_id = p_customer AND status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID')
-                ORDER BY delivered_at, code LOOP
-        EXIT WHEN avail = 0;
-        d := (dues ->> o.id::text)::bigint;
-        CONTINUE WHEN d <= 0;
-        take := least(avail, d);
-        INSERT INTO core.wholesale_payment_allocations AS a (payment_id, order_id, amount) VALUES (f.id, o.id, take)
-          ON CONFLICT (payment_id, order_id) DO UPDATE SET amount = a.amount + EXCLUDED.amount;
-        dues := jsonb_set(dues, ARRAY[o.id::text], to_jsonb(d - take));
-        avail := avail - take;
-      END LOOP;
-    END IF;
+    END LOOP;
   END LOOP;
-  -- số đã trả; sau giao xong trigger đơn suy ra trạng thái (đặt lại DELIVERED để trigger tính)
+  -- một khoản thu không chia hai lần cho cùng đơn (đơn chỉ định đã hết nợ ⇒ hàng đợi bỏ qua), nên chèn thẳng
+  INSERT INTO core.wholesale_payment_allocations (payment_id, order_id, amount)
+  SELECT * FROM unnest(a_pay, a_ord, a_amt);
+  -- số đã trả + trạng thái suy ra; chỉ đơn thay đổi
   UPDATE core.wholesale_orders w
-     SET paid_amount = COALESCE((SELECT sum(a.amount) FROM core.wholesale_payment_allocations a WHERE a.order_id = w.id), 0),
-         status = CASE WHEN w.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID') THEN 'DELIVERED'::core."WholesaleOrderStatus" ELSE w.status END
-   WHERE w.customer_id = p_customer AND w.status NOT IN ('DRAFT', 'CANCELLED')
-     AND (w.paid_amount <> COALESCE((SELECT sum(a.amount) FROM core.wholesale_payment_allocations a WHERE a.order_id = w.id), 0)
-       OR w.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID'));
+     SET paid_amount = n.paid, status = n.st, version = w.version + 1
+    FROM (
+      SELECT w2.id, COALESCE(s.paid, 0) AS paid,
+             CASE WHEN w2.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID') THEN
+                    CASE WHEN COALESCE(s.paid, 0) >= w2.actual_total THEN 'PAID'
+                         WHEN COALESCE(s.paid, 0) > 0 THEN 'PARTIALLY_PAID' ELSE 'DELIVERED' END::core."WholesaleOrderStatus"
+                  ELSE w2.status END AS st
+        FROM core.wholesale_orders w2
+        LEFT JOIN (SELECT order_id, sum(amount)::bigint AS paid FROM core.wholesale_payment_allocations GROUP BY order_id) s
+          ON s.order_id = w2.id
+       WHERE w2.customer_id = p_customer AND w2.status NOT IN ('DRAFT', 'CANCELLED')
+    ) n
+   WHERE w.id = n.id AND (w.paid_amount <> n.paid OR w.status <> n.st);
 END $$;
 REVOKE ALL ON FUNCTION core.wholesale_allocate(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION core.wholesale_allocate(uuid) TO app_rw;
@@ -729,8 +826,8 @@ END $$;
 REVOKE ALL ON FUNCTION core.wholesale_allocate_after() FROM PUBLIC;
 CREATE TRIGGER wholesale_allocate_after AFTER INSERT ON core.wholesale_receivables
   FOR EACH ROW EXECUTE FUNCTION core.wholesale_allocate_after();
--- đơn: soạn xong (tiền thực thay tiền dự kiến), giao xong (vào hàng đợi trả theo ngày giao), hủy (bỏ phân bổ). Không bắt
--- các cập nhật do chính hàm phân bổ (đã giao ⇄ đã trả) ⇒ không đệ quy.
+-- đơn: soạn xong (tiền thực thay tiền dự kiến), giao xong (vào hàng đợi nợ), hủy (bỏ phân bổ). Không bắt các cập nhật do
+-- chính hàm phân bổ (đã giao ⇄ đã trả) ⇒ không đệ quy.
 CREATE TRIGGER wholesale_allocate_after AFTER UPDATE OF status ON core.wholesale_orders
   FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status AND (NEW.status IN ('READY', 'CANCELLED')
     OR (NEW.status IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID') AND OLD.status NOT IN ('DELIVERED', 'PARTIALLY_PAID', 'PAID'))))

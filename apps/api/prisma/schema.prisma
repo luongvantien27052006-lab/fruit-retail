@@ -2035,6 +2035,7 @@ model WholesaleOrder {
 
   @@index([status, createdAt])
   @@index([customerId, status])
+  @@index([customerId, dueDate])
   @@index([locationId, status])
   @@map("wholesale_orders")
   @@schema("core")
@@ -2109,8 +2110,8 @@ model WholesaleReceivable {
   createdBy    String                       @map("created_by") @db.Uuid
   createdAt    DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
   customer     WholesaleCustomer            @relation(fields: [customerId], references: [id])
-  order        WholesaleOrder?              @relation(fields: [orderId], references: [id])
-  reversalOf   WholesaleReceivable?         @relation("ReceivableReversal", fields: [reversalOfId], references: [id])
+  order        WholesaleOrder?              @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  reversalOf   WholesaleReceivable?         @relation("ReceivableReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
   reversedBy   WholesaleReceivable?         @relation("ReceivableReversal")
   allocations  WholesalePaymentAllocation[]
 

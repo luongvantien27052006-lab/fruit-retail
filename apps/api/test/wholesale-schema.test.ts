@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MigratedDb, startMigratedDb } from './helpers/db';
 
@@ -108,7 +109,12 @@ describe('0018_wholesale', () => {
     await setO(w, `status = 'DELIVERED', dispatched_by = $2, delivered_by = $2, delivery_method = 'SELF_PICKUP'`, [
       userId,
     ]);
-    await entry(c, 'INVOICE', amount, { order: w });
+    // phát sinh do DB ghi lúc giao xong
+    const [inv] = await app(
+      `SELECT amount::int AS a FROM core.wholesale_receivables WHERE order_id = $1 AND entry_type = 'INVOICE'`,
+      [w],
+    );
+    expect(inv?.['a'] ?? 0).toBe(amount);
   };
   const entry = async (
     c: string,
@@ -199,6 +205,10 @@ describe('0018_wholesale', () => {
     await expect(app(`UPDATE core.wholesale_order_lines SET price_per_kg = 1 WHERE id = $1`, [l])).rejects.toThrow(
       /số thực/,
     );
+    await app(
+      `INSERT INTO core.wholesale_order_picks (id, order_id, line_id, batch_id, qty_g, weighed_by) VALUES ($1, $2, $3, $4, 100, $5)`,
+      [id(), w, l, await batch(), userId],
+    );
     await app(`UPDATE core.wholesale_order_lines SET actual_g = 100, actual_units = 0, amount = 3200 WHERE id = $1`, [
       l,
     ]);
@@ -270,7 +280,7 @@ describe('0018_wholesale', () => {
     ).rejects.toThrow(/permission denied/);
     // dấu sai / thiếu phương thức / phát sinh cho đơn chưa giao / thu cho đơn tạm / điều chỉnh thiếu lý do
     await expect(entry(c, 'PAYMENT', 1000)).rejects.toThrow();
-    await expect(entry(c, 'INVOICE', 1000, { order: w })).rejects.toThrow(/đã giao xong/);
+    await expect(entry(c, 'INVOICE', 1000, { order: w })).rejects.toThrow(/tự động/);
     await expect(entry(c, 'PAYMENT', -1000, { order: w })).rejects.toThrow(/đơn tạm/);
     await expect(entry(c, 'ADJUSTMENT', 1000)).rejects.toThrow();
     // đơn của khách khác
@@ -312,12 +322,170 @@ describe('0018_wholesale', () => {
     )[0]?.['id'] as string;
     const p = await entry(c, 'PAYMENT', -32000);
     expect(await state(w)).toEqual({ status: 'PAID', paid: 32000, paid_at: true });
-    await expect(entry(c, 'REVERSAL', 1000, { reversalOf: p })).rejects.toThrow(/không khớp/);
-    await expect(entry(c, 'REVERSAL', -32000, { reversalOf: inv, order: w })).rejects.toThrow(/không khớp/);
-    await entry(c, 'REVERSAL', 32000, { reversalOf: p });
-    await expect(entry(c, 'REVERSAL', 32000, { reversalOf: p })).rejects.toThrow(); // đảo hai lần
+    await expect(entry(c, 'REVERSAL', 1000, { reversalOf: p, note: 'Ghi nhầm' })).rejects.toThrow(/không khớp/);
+    await expect(entry(c, 'REVERSAL', -32000, { reversalOf: inv, order: w, note: 'Ghi nhầm' })).rejects.toThrow(
+      /không khớp/,
+    );
+    await expect(entry(c, 'REVERSAL', 32000, { reversalOf: p })).rejects.toThrow(); // thiếu lý do
+    await entry(c, 'REVERSAL', 32000, { reversalOf: p, note: 'Ghi nhầm' });
+    await expect(entry(c, 'REVERSAL', 32000, { reversalOf: p, note: 'Ghi nhầm' })).rejects.toThrow(); // đảo hai lần
     expect(await state(w)).toEqual({ status: 'DELIVERED', paid: 0, paid_at: false });
     expect(await balance(c)).toBe(32000);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('khách mới: số dư luôn bắt đầu 0 (chỉ sổ công nợ đổi số dư)', async () => {
+    const c = id();
+    await app(
+      `INSERT INTO core.wholesale_customers (id, code, name, balance_amount, created_by) VALUES ($1, $2, 'Khách', 777, $3)`,
+      [c, `KS${++seq}`, userId],
+    );
+    expect(await balance(c)).toBe(0);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('T14 ở DB: thành tiền dòng = giá × cân; tiền thực = Σ dòng − chiết khấu + phí; dòng chưa cân không chốt được', async () => {
+    const c = await customer();
+    const { w, l } = await order(c);
+    await setO(w, `discount_bps = 500, shipping_fee = 30000`);
+    // tiền dự kiến sai ⇒ chặn; đúng = 640.000 − 5% (32.000) + 30.000
+    await expect(confirm(w, 640000)).rejects.toThrow(/dự kiến/);
+    await confirm(w, 638000);
+    await setO(w, `status = 'PICKING', picking_by = $2`, [userId]);
+    await expect(
+      setO(w, `status = 'READY', ready_by = $2, actual_subtotal = 1, actual_total = 1`, [userId]),
+    ).rejects.toThrow(/chưa cân/);
+    await expect(
+      app(`UPDATE core.wholesale_order_lines SET actual_g = 20300, actual_units = 0, amount = 649599 WHERE id = $1`, [
+        l,
+      ]),
+    ).rejects.toThrow(/wholesale_order_lines_amount/);
+    await app(
+      `INSERT INTO core.wholesale_order_picks (id, order_id, line_id, batch_id, qty_g, weighed_by) VALUES ($1, $2, $3, $4, 20300, $5)`,
+      [id(), w, l, await batch(), userId],
+    );
+    await app(
+      `UPDATE core.wholesale_order_lines SET actual_g = 20300, actual_units = 0, amount = 649600 WHERE id = $1`,
+      [l],
+    );
+    await expect(
+      setO(w, `status = 'READY', ready_by = $2, actual_subtotal = 649600, actual_total = 649600`, [userId]),
+    ).rejects.toThrow(/không khớp số cân/);
+    // 649.600 − 32.480 + 30.000 = 647.120
+    await setO(w, `status = 'READY', ready_by = $2, actual_subtotal = 649600, actual_total = 647120`, [userId]);
+    // giao thẳng khi soạn xong chỉ khi khách tự lấy
+    await expect(
+      setO(w, `status = 'DELIVERED', dispatched_by = $2, delivered_by = $2, delivery_method = 'INTERNAL_SHIPPER'`, [
+        userId,
+      ]),
+    ).rejects.toThrow(/tự lấy/);
+  });
+
+  it('vòng giao: đang giao → thất bại → soạn xong → đang giao → giao xong → trả một phần → đã trả; đang giao không hủy được', async () => {
+    const c = await customer();
+    const { w, l } = await order(c, { g: 1000, price: 50000 });
+    await confirm(w, 50000);
+    await pickReady(w, l, 1000, 50000);
+    const ship = () =>
+      setO(w, `status = 'DELIVERING', dispatched_by = $2, delivery_method = 'INTERNAL_SHIPPER'`, [userId]);
+    await ship();
+    await expect(
+      setO(w, `status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Khách hủy'`, [userId]),
+    ).rejects.toThrow(/không hợp lệ/);
+    await setO(w, `status = 'READY', dispatched_by = NULL`);
+    await ship();
+    await setO(w, `status = 'DELIVERED', delivered_by = $2`, [userId]);
+    await entry(c, 'PAYMENT', -20000);
+    expect(await state(w)).toMatchObject({ status: 'PARTIALLY_PAID', paid: 20000 });
+    await entry(c, 'PAYMENT', -30000);
+    expect(await state(w)).toEqual({ status: 'PAID', paid: 50000, paid_at: true });
+    await expect(setO(w, `status = 'READY'`)).rejects.toThrow(/không hợp lệ/);
+    // không thu cho đơn đã hủy; ngày ghi ở tương lai / lùi quá 31 ngày (trừ đầu kỳ)
+    const x = await order(c);
+    await setO(x.w, `status = 'CANCELLED', cancelled_by = $2, cancel_reason = 'Khách hủy'`, [userId]);
+    await expect(entry(c, 'PAYMENT', -1000, { order: x.w })).rejects.toThrow(/đã hủy/);
+    const at = (d: string, type: string, amt: number) =>
+      app(
+        `INSERT INTO core.wholesale_receivables (id, customer_id, entry_type, amount, method, occurred_on, created_by)
+         VALUES ($1, $2, $3::core."ReceivableEntryType", $4, CASE WHEN $3 = 'PAYMENT' THEN 'CASH'::core."ReceivablePaymentMethod" END,
+                 (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + $5::int, $6)`,
+        [id(), c, type, amt, Number(d), userId],
+      );
+    await expect(at('1', 'PAYMENT', -1000)).rejects.toThrow(/tương lai/);
+    await expect(at('-40', 'PAYMENT', -1000)).rejects.toThrow(/31 ngày/);
+    await at('-400', 'OPENING', 1000);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('phân bổ theo ngày: nợ đầu kỳ ghi ngày cũ trả trước; cọc lớn hơn tiền thực ⇒ phần dư trả đơn khác; tính lại không đổi kết quả', async () => {
+    const c = await customer();
+    // cọc 100.000 cho đơn dự kiến 100.000, cân thực chỉ 60.000 ⇒ 40.000 dư
+    const a = await order(c, { g: 5000, price: 20000 });
+    await confirm(a.w, 100000);
+    await entry(c, 'PAYMENT', -100000, { order: a.w });
+    await pickReady(a.w, a.l, 3000, 60000);
+    expect(await state(a.w)).toMatchObject({ status: 'READY', paid: 60000 });
+    await deliver(c, a.w, 60000);
+    expect(await state(a.w)).toEqual({ status: 'PAID', paid: 60000, paid_at: true });
+    // nợ đầu kỳ ghi lùi 10 ngày (cũ hơn đơn) ⇒ phần dư 40.000 trả nợ đầu kỳ, không trả đơn mới
+    await app(
+      `INSERT INTO core.wholesale_receivables (id, customer_id, entry_type, amount, occurred_on, created_by)
+       VALUES ($1, $2, 'OPENING', 30000, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 10, $3)`,
+      [id(), c, userId],
+    );
+    const b = await order(c, { g: 1000, price: 50000 });
+    await confirm(b.w, 50000);
+    await pickReady(b.w, b.l, 1000, 50000);
+    await deliver(c, b.w, 50000);
+    expect(await state(b.w)).toMatchObject({ status: 'PARTIALLY_PAID', paid: 10000 });
+    // trả lại tiền thừa không hụt phân bổ; tính lại hai lần cho cùng kết quả
+    const before = await app(
+      `SELECT payment_id, order_id, amount::int FROM core.wholesale_payment_allocations a
+                               JOIN core.wholesale_orders w ON w.id = a.order_id WHERE w.customer_id = $1 ORDER BY 1, 2`,
+      [c],
+    );
+    await app(`SELECT core.wholesale_allocate($1)`, [c]);
+    await app(`SELECT core.wholesale_allocate($1)`, [c]);
+    const after = await app(
+      `SELECT payment_id, order_id, amount::int FROM core.wholesale_payment_allocations a
+                              JOIN core.wholesale_orders w ON w.id = a.order_id WHERE w.customer_id = $1 ORDER BY 1, 2`,
+      [c],
+    );
+    expect(after).toEqual(before);
+    expect(await balance(c)).toBe(-100000 + 60000 + 30000 + 50000);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('ghi thu đồng thời cho cùng khách (không khóa trước) không kẹt khóa; số dư + phân bổ khớp', async () => {
+    const c = await customer();
+    const { w, l } = await order(c, { g: 10000, price: 100000 });
+    await confirm(w, 1000000);
+    await pickReady(w, l, 10000, 1000000);
+    await deliver(c, w, 1000000);
+    const pay = async () => {
+      const cl = new Client({ connectionString: db.roleUrl('app_rw') });
+      await cl.connect();
+      try {
+        await cl.query('BEGIN');
+        await cl.query(
+          `INSERT INTO core.wholesale_receivables (id, customer_id, entry_type, amount, method, occurred_on, created_by)
+           VALUES ($1, $2, 'PAYMENT', -10000, 'CASH', (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $3)`,
+          [id(), c, userId],
+        );
+        await new Promise((r) => setTimeout(r, 20));
+        await cl.query(
+          `INSERT INTO core.wholesale_receivables (id, customer_id, entry_type, amount, method, occurred_on, created_by)
+           VALUES ($1, $2, 'PAYMENT', -10000, 'CASH', (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $3)`,
+          [id(), c, userId],
+        );
+        await cl.query('COMMIT');
+      } finally {
+        await cl.end();
+      }
+    };
+    await Promise.all(Array.from({ length: 10 }, pay));
+    expect(await state(w)).toMatchObject({ status: 'PARTIALLY_PAID', paid: 200000 });
+    expect(await balance(c)).toBe(800000);
     expect(await reconcile()).toEqual([]);
   });
 });

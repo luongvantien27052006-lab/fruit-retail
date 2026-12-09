@@ -252,6 +252,8 @@ export class WholesaleFulfillmentService {
         })
       ).map((b) => [b.id, b]),
     );
+    // khóa lô (id tăng dần, sau khách → đơn) trước khi đọc tồn + phần giữ: hai đơn cân song song cùng lô không cùng lọt
+    await lockBatches(this.tx, ids);
     const bal = await this.balances(o.locationId, ids);
     // lượng các dòng khác của đơn đã cân trên cùng lô
     const others = await this.tx.wholesaleOrderPick.groupBy({

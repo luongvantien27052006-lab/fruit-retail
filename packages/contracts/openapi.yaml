@@ -13174,6 +13174,377 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-picking:
+    get:
+      operationId: getAdminWholesalePicking
+      tags: [admin]
+      summary: 'Hàng đợi soạn / giao đơn sỉ trong phạm vi'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.3'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: location_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [CONFIRMED, PICKING, READY, DELIVERING]
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesalePickingQueue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/pick-sheet:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getAdminWholesaleOrdersIdPickSheet
+      tags: [admin]
+      summary: 'Phiếu soạn đơn sỉ (lô đã cân + gợi ý lô theo hạn dùng)'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.3'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/start-picking:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminWholesaleOrdersIdStartPicking
+      tags: [admin]
+      summary: 'Bắt đầu soạn đơn sỉ'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.3'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/lines/{line_id}/picks:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: line_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: putAdminWholesaleOrdersIdLinesLineIdPicks
+      tags: [admin]
+      summary: 'Cân một dòng đơn sỉ (thay toàn bộ lô của dòng)'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.3'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesalePicksRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/ready:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminWholesaleOrdersIdReady
+      tags: [admin]
+      summary: 'Soạn xong — chốt tiền theo cân thực (T14)'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.3'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleVersionRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/dispatch:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminWholesaleOrdersIdDispatch
+      tags: [admin]
+      summary: 'Xuất giao đơn sỉ (trừ kho theo lô đã cân)'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.4'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleDispatchRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/deliver:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminWholesaleOrdersIdDeliver
+      tags: [admin]
+      summary: 'Giao xong đơn sỉ (khách tự lấy: từ soạn xong)'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.4'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleDeliverRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /admin/wholesale-orders/{id}/delivery-failed:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: postAdminWholesaleOrdersIdDeliveryFailed
+      tags: [admin]
+      summary: 'Giao thất bại — hàng về nơi xuất, đơn về soạn xong'
+      x-permission: 'wholesale:fulfill'
+      x-spec-ref: '§9.4'
+      x-detail-cp: CP16
+      x-not-in-spec-13-2: true # CP16 lát 4
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WholesaleDeliveryFailedRequest'
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WholesaleOrder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /admin/wholesale-orders/{id}/payments:
     parameters:
       - name: id
@@ -20102,6 +20473,20 @@ components:
         actual_g: { type: [integer, 'null'] }
         actual_units: { type: [integer, 'null'] }
         amount: { type: [integer, 'null'] }
+        picks:
+          type: array
+          description: 'lô đã cân (chỉ ở phiếu soạn / các bước soạn, giao)'
+          items:
+            type: object
+            required: [batch_id, batch_code, expiry_date, qty_g, qty_units, weighed_at]
+            additionalProperties: false
+            properties:
+              batch_id: { type: string, format: uuid }
+              batch_code: { type: string }
+              expiry_date: { type: [string, 'null'], format: date }
+              qty_g: { type: integer }
+              qty_units: { type: integer }
+              weighed_at: { type: string, format: date-time }
     WholesaleOrder:
       type: object
       description: >-
@@ -20159,6 +20544,27 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WholesaleStockShortage'
+        suggestions:
+          type: array
+          description: 'phiếu soạn: gợi ý lô theo hạn dùng cho dòng chưa cân (không khóa, tồn kiểm lại lúc cân / xuất)'
+          items:
+            type: object
+            required: [line_id, enough, batches]
+            additionalProperties: false
+            properties:
+              line_id: { type: string, format: uuid }
+              enough: { type: boolean }
+              batches:
+                type: array
+                items:
+                  type: object
+                  required: [batch_id, batch_code, qty_g, qty_units]
+                  additionalProperties: false
+                  properties:
+                    batch_id: { type: string, format: uuid }
+                    batch_code: { type: string }
+                    qty_g: { type: integer }
+                    qty_units: { type: integer }
     WholesaleOrderList:
       type: object
       required: [items, next_after]
@@ -20273,6 +20679,78 @@ components:
       properties:
         version: { type: integer, minimum: 0 }
         reason: { type: string, minLength: 3, maxLength: 500 }
+    WholesaleVersionRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+    WholesalePickInput:
+      type: object
+      description: 'Hàng cân: qty_g (hàng cân theo quả có thể ghi thêm số quả); hàng đếm: qty_units, không ghi gam.'
+      required: [batch_id]
+      additionalProperties: false
+      properties:
+        batch_id: { type: string, format: uuid }
+        qty_g: { type: integer, minimum: 0, maximum: 100000000 }
+        qty_units: { type: integer, minimum: 0, maximum: 10000000 }
+    WholesalePicksRequest:
+      type: object
+      description: 'Thay toàn bộ lô soạn của dòng. Danh sách rỗng = dòng không có hàng (số thực 0, thành tiền 0).'
+      required: [version, picks]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        picks:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/WholesalePickInput'
+    WholesaleDispatchRequest:
+      type: object
+      required: [version, delivery_method]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        delivery_method: { type: string, enum: [INTERNAL_SHIPPER, OTHER] }
+        delivery_party: { type: [string, 'null'], maxLength: 200 }
+    WholesaleDeliverRequest:
+      type: object
+      description: 'self_pickup = true: khách tự lấy, giao xong ngay từ "soạn xong" (trừ kho lúc đó).'
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        self_pickup: { type: boolean }
+    WholesaleDeliveryFailedRequest:
+      type: object
+      required: [version, reason]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 0 }
+        reason: { type: string, minLength: 3, maxLength: 500 }
+    WholesalePickingQueue:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, code, status, customer, location, delivery_date, delivery_window, delivery_method, line_count, version]
+            additionalProperties: false
+            properties:
+              id: { type: string, format: uuid }
+              code: { type: string }
+              status: { $ref: '#/components/schemas/WholesaleOrderStatus' }
+              customer: { $ref: '#/components/schemas/WholesaleRef' }
+              location: { $ref: '#/components/schemas/WholesaleRef' }
+              delivery_date: { type: [string, 'null'], format: date }
+              delivery_window: { type: [string, 'null'] }
+              delivery_method: { type: [string, 'null'] }
+              line_count: { type: integer }
+              version: { type: integer }
     PendingBody:
       type: object
       description: Khung — schema chi tiết được định nghĩa ở CP ghi trong x-detail-cp của route.

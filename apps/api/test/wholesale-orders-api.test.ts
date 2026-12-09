@@ -166,6 +166,10 @@ describe('Đơn sỉ (CP16 lát 3)', () => {
     expect(schemaErrors('WholesaleOrder', cf.body)).toEqual([]);
     expect(cf.body).toMatchObject({ status: 'CONFIRMED', estimated_total: 739650, version: 1 });
     expect((cf.body as Order).stock_shortages).toHaveLength(2);
+    // đọc lại (GET, ngoài thao tác ghi) vẫn tính được hạn mức + thiếu tồn
+    const g = await e.master.get(`/admin/wholesale-orders/${o.id}`);
+    expect(g.status).toBe(200);
+    expect(g.body).toMatchObject({ credit: { needs_override: false }, stock_shortages: expect.any(Array) });
   });
 
   it('kiểm dòng: kiểu số lượng theo kiểu bán, thiếu giá, dưới tối thiểu, dịch vụ, khách lưu trữ, vị trí đang vận chuyển', async () => {

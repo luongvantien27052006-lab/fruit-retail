@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { TransactionHost } from '@nestjs-cls/transactional';
+import { TransactionHost, Transactional } from '@nestjs-cls/transactional';
 import { ClsService } from 'nestjs-cls';
 import { v7 as uuidv7 } from 'uuid';
 import { PiiCipher } from '../auth/pii-cipher';
@@ -57,7 +57,7 @@ export const orderPhoneAad = (id: string) => `wholesale_orders:recipient_phone_e
 
 const withAll = {
   customer: { select: { id: true, code: true, name: true, archivedAt: true } },
-  location: { select: { id: true, code: true, name: true } },
+  location: { select: { id: true, code: true, name: true, storeId: true, warehouseId: true } },
   lines: {
     include: {
       sku: { select: { skuCode: true, name: true, saleUnitType: true } },
@@ -66,11 +66,11 @@ const withAll = {
     orderBy: { lineNo: 'asc' },
   },
 } satisfies Prisma.WholesaleOrderInclude;
-type OrderRow = Prisma.WholesaleOrderGetPayload<{ include: typeof withAll }>;
+export type OrderRow = Prisma.WholesaleOrderGetPayload<{ include: typeof withAll }>;
 
 const n = (v: bigint | null) => (v === null ? null : Number(v));
 /** thành tiền dự kiến của dòng theo số đặt (cùng công thức với DB: round_half_up) */
-const lineEstimate = (l: {
+export const lineEstimate = (l: {
   pricePerKg: bigint | null;
   pricePerUnit: bigint | null;
   orderedG: bigint;
@@ -120,7 +120,7 @@ export class WholesaleOrdersService {
 
   // ───────── đọc ─────────
 
-  private wire(o: OrderRow, extra: Record<string, unknown> = {}) {
+  wire(o: OrderRow, extra: Record<string, unknown> = {}) {
     const phone = this.dec(o.recipientPhoneEnc, orderPhoneAad(o.id));
     const est = o.lines.reduce((s, l) => s + lineEstimate(l), 0n);
     return {
@@ -184,7 +184,7 @@ export class WholesaleOrdersService {
     };
   }
 
-  private load(id: string) {
+  load(id: string) {
     return this.tx.wholesaleOrder.findUnique({ where: { id }, include: withAll });
   }
 
@@ -223,6 +223,8 @@ export class WholesaleOrdersService {
     };
   }
 
+  /** SQL thô (hạn mức, thiếu tồn) cần transaction — chốt chặn ghi ngoài transaction (tx-prisma.ts); chỉ đọc */
+  @Transactional()
   async get(id: string) {
     const o = await this.load(id);
     if (!o) throw notFound('Không tìm thấy đơn sỉ');
@@ -441,7 +443,7 @@ export class WholesaleOrdersService {
   }
 
   /** Bản ghi cho nhật ký: không địa chỉ / số điện thoại / tên người nhận / ghi chú — chỉ tên trường đổi. */
-  private audited(o: OrderRow) {
+  audited(o: OrderRow) {
     return {
       code: o.code,
       status: o.status,
@@ -535,7 +537,7 @@ export class WholesaleOrdersService {
   }
 
   /** Khóa khách (FOR NO KEY UPDATE) rồi đơn (FOR UPDATE); khách của đơn không đổi sau khi tạo nên đọc trước rồi khóa là an toàn. */
-  private async lock(id: string, version?: number) {
+  async lock(id: string, version?: number) {
     const head = await this.tx.wholesaleOrder.findUnique({ where: { id }, select: { customerId: true } });
     if (!head) throw notFound('Không tìm thấy đơn sỉ');
     await this.tx

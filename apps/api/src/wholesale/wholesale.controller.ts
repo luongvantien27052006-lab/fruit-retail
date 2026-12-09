@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { RequirePermission } from '../common/access';
 import { ZodPipe } from '../common/zod.pipe';
 import { flag, optText, text, uuid } from '../org/org-fields';
 import { WholesaleCustomersService } from './customers.service';
+import { WholesaleFulfillmentService } from './fulfillment.service';
 import { WholesaleOrdersService } from './orders.service';
 import { PriceListsService } from './price-lists.service';
 
@@ -259,5 +260,95 @@ export class WholesaleOrdersController {
   @Post(':id/cancel')
   cancel(@Param('id', Id) id: string, @Body(new ZodPipe(Cancel)) b: z.infer<typeof Cancel>) {
     return this.orders.cancel(id, b);
+  }
+}
+
+const VersionOnly = z.object({ version }).strict();
+const Pick = z
+  .object({
+    batch_id: uuid,
+    qty_g: z.number().int().min(0).max(100_000_000).optional(),
+    qty_units: z.number().int().min(0).max(10_000_000).optional(),
+  })
+  .strict();
+const Picks = z.object({ version, picks: z.array(Pick).max(50) }).strict();
+const Dispatch = z
+  .object({ version, delivery_method: z.enum(['INTERNAL_SHIPPER', 'OTHER']), delivery_party: optText(200) })
+  .strict();
+const Deliver = z.object({ version, self_pickup: z.boolean().optional() }).strict();
+const Failed = z.object({ version, reason: text(500).pipe(z.string().min(3, 'lý do tối thiểu 3 ký tự')) }).strict();
+const Queue = z
+  .object({
+    location_id: uuid.optional(),
+    status: z.enum(['CONFIRMED', 'PICKING', 'READY', 'DELIVERING']).optional(),
+  })
+  .strict();
+
+/** /v1/admin/wholesale-picking — hàng đợi soạn / giao đơn sỉ trong phạm vi (CP16 lát 4). */
+@Controller('admin/wholesale-picking')
+export class WholesalePickingController {
+  constructor(private readonly f: WholesaleFulfillmentService) {}
+
+  @RequirePermission('wholesale:fulfill')
+  @Get()
+  queue(@Query(new ZodPipe(Queue)) q: z.infer<typeof Queue>) {
+    return this.f.queue(q);
+  }
+}
+
+/** /v1/admin/wholesale-orders/{id}/… — soạn, cân, soạn xong, xuất, giao (CP16 lát 4, §9.3–§9.4). */
+@Controller('admin/wholesale-orders/:id')
+export class WholesaleFulfillmentController {
+  constructor(private readonly f: WholesaleFulfillmentService) {}
+
+  @RequirePermission('wholesale:fulfill')
+  @Get('pick-sheet')
+  sheet(@Param('id', Id) id: string) {
+    return this.f.pickSheet(id);
+  }
+
+  @RequirePermission('wholesale:fulfill')
+  @HttpCode(200)
+  @Post('start-picking')
+  start(@Param('id', Id) id: string, @Body(new ZodPipe(VersionOnly)) b: z.infer<typeof VersionOnly>) {
+    return this.f.startPicking(id, b.version);
+  }
+
+  @RequirePermission('wholesale:fulfill')
+  @Put('lines/:line_id/picks')
+  picks(
+    @Param('id', Id) id: string,
+    @Param('line_id', Id) lineId: string,
+    @Body(new ZodPipe(Picks)) b: z.infer<typeof Picks>,
+  ) {
+    return this.f.setPicks(id, lineId, b.version, b.picks);
+  }
+
+  @RequirePermission('wholesale:fulfill')
+  @HttpCode(200)
+  @Post('ready')
+  ready(@Param('id', Id) id: string, @Body(new ZodPipe(VersionOnly)) b: z.infer<typeof VersionOnly>) {
+    return this.f.ready(id, b.version);
+  }
+
+  @RequirePermission('wholesale:fulfill')
+  @HttpCode(200)
+  @Post('dispatch')
+  dispatch(@Param('id', Id) id: string, @Body(new ZodPipe(Dispatch)) b: z.infer<typeof Dispatch>) {
+    return this.f.dispatch(id, b);
+  }
+
+  @RequirePermission('wholesale:fulfill')
+  @HttpCode(200)
+  @Post('deliver')
+  deliver(@Param('id', Id) id: string, @Body(new ZodPipe(Deliver)) b: z.infer<typeof Deliver>) {
+    return this.f.deliver(id, b);
+  }
+
+  @RequirePermission('wholesale:fulfill')
+  @HttpCode(200)
+  @Post('delivery-failed')
+  failed(@Param('id', Id) id: string, @Body(new ZodPipe(Failed)) b: z.infer<typeof Failed>) {
+    return this.f.deliveryFailed(id, b);
   }
 }

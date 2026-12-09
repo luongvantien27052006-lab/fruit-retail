@@ -9,7 +9,7 @@ import { AuditOutboxService, type Tx } from '../common/audit-outbox.service';
 import { AppError } from '../common/errors';
 import type { RequestStore } from '../common/request-context';
 import type { WholesaleCustomer } from '../generated/prisma/client';
-import { normalizeSupplierPhone } from '../org/suppliers.service';
+import { maskPhone, normalizeSupplierPhone } from '../org/suppliers.service';
 import { invalid, nextSerial, notFound, versionConflict, wholesaleWrite } from './wholesale-db';
 
 export interface CustomerCreate {
@@ -28,8 +28,6 @@ export type CustomerUpdate = Partial<CustomerCreate> & { version: number; archiv
 /** AAD gắn bản mã với đúng dòng + cột (ADR-015) */
 export const wholesalePhoneAad = (id: string) => `wholesale_customers:phone_enc:${id}`;
 export const wholesaleAddressAad = (id: string) => `wholesale_customers:address_enc:${id}`;
-
-const maskPhone = (e164: string) => `${e164.slice(0, 3)}${'•'.repeat(Math.max(0, e164.length - 6))}${e164.slice(-3)}`;
 
 /**
  * Khách sỉ (CP16 lát 2, §9). SĐT + địa chỉ mã hóa AES-256-GCM (ADR-015); SĐT có HMAC tra cứu riêng không gian
@@ -75,7 +73,6 @@ export class WholesaleCustomersService {
       id: c.id,
       code: c.code,
       name: c.name,
-      tax_code: c.taxCode,
       price_list_id: c.priceListId,
       credit_limit: c.creditLimit === null ? null : Number(c.creditLimit),
       payment_terms_days: c.paymentTermsDays,
@@ -88,6 +85,7 @@ export class WholesaleCustomersService {
     return {
       ...this.base(c),
       price_list_name: c.priceList?.name ?? null,
+      tax_code: c.taxCode,
       contact_name: c.contactName,
       phone: full ? phone : null,
       phone_masked: phone ? maskPhone(phone) : null,
@@ -107,7 +105,8 @@ export class WholesaleCustomersService {
     const phone = term ? normalizeSupplierPhone(term) : null;
     const rows = await this.tx.wholesaleCustomer.findMany({
       where: {
-        ...(q.include_archived ? {} : { archivedAt: null }),
+        // còn nợ: hiện cả khách đã lưu trữ — khoản phải thu không được biến khỏi danh sách nợ
+        ...(q.include_archived || q.with_debt ? {} : { archivedAt: null }),
         ...(q.with_debt ? { balanceAmount: { gt: 0 } } : {}),
         ...(q.after ? { code: { gt: q.after } } : {}),
         ...(term
@@ -177,7 +176,7 @@ export class WholesaleCustomersService {
       where: { id },
       include: { priceList: { select: { code: true, name: true } } },
     });
-    const changed = (['phone', 'address', 'contact_name', 'note'] as const).filter((k) => b[k]);
+    const changed = (['phone', 'address', 'contact_name', 'tax_code', 'note'] as const).filter((k) => b[k]);
     await this.ao.recordAudit({
       action: 'wholesale_customer.create',
       resourceType: 'wholesale_customer',
@@ -194,7 +193,15 @@ export class WholesaleCustomersService {
     if (!locked[0]) throw notFound('Không tìm thấy khách sỉ');
     if (locked[0].version !== b.version) throw versionConflict(locked[0].version);
     const before = await this.tx.wholesaleCustomer.findUniqueOrThrow({ where: { id } });
-    if (b.price_list_id && b.price_list_id !== before.priceListId) await this.assertPriceList(b.price_list_id);
+    const archivedAfter = b.archived === undefined ? before.archivedAt !== null : b.archived;
+    const listAfter = b.price_list_id === undefined ? before.priceListId : b.price_list_id;
+    // khách đang hoạt động không được gắn bảng giá đã lưu trữ — kể cả khi bỏ lưu trữ khách mà không đổi bảng giá
+    if (!archivedAfter && listAfter && (listAfter !== before.priceListId || before.archivedAt !== null))
+      await this.assertPriceList(listAfter);
+    if (b.archived === true && !before.archivedAt && before.balanceAmount !== 0n)
+      throw invalid('Khách sỉ còn công nợ (hoặc tiền trả trước) — đối soát về 0 trước khi lưu trữ', {
+        field: 'archived',
+      });
     const phone = b.phone === undefined ? undefined : b.phone === null ? null : this.normalizePhone(b.phone);
     await wholesaleWrite(() =>
       this.tx.wholesaleCustomer.update({
@@ -226,7 +233,9 @@ export class WholesaleCustomersService {
       where: { id },
       include: { priceList: { select: { code: true, name: true } } },
     });
-    const changed = (['phone', 'address', 'contact_name', 'note'] as const).filter((k) => b[k] !== undefined);
+    const changed = (['phone', 'address', 'contact_name', 'tax_code', 'note'] as const).filter(
+      (k) => b[k] !== undefined,
+    );
     await this.ao.recordAudit({
       action: 'wholesale_customer.update',
       resourceType: 'wholesale_customer',

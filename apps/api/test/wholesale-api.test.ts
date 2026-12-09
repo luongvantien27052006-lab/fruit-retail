@@ -215,4 +215,77 @@ describe('API khách sỉ + bảng giá sỉ (CP16 lát 2)', () => {
     expect(codes).toEqual([...codes].sort());
     expect(new Set(codes).size).toBe(codes.length);
   });
+
+  it('sửa theo review: bỏ lưu trữ khách gắn bảng giá đã lưu trữ ⇒ chặn; còn nợ không lưu trữ; khóa mã hóa theo dòng; PATCH sai loại giá', async () => {
+    const pl = await e.master.post('/admin/wholesale-price-lists', { name: 'Tạm', valid_from: '2026-01-01' });
+    const c = await e.master.post('/admin/wholesale-customers', {
+      name: 'Khách lưu trữ',
+      price_list_id: pl.body.id as string,
+      phone: '0987 000 111',
+    });
+    const id = c.body.id as string;
+    expect((await e.master.patch(`/admin/wholesale-customers/${id}`, { version: 0, archived: true })).status).toBe(200);
+    expect(
+      (await e.master.patch(`/admin/wholesale-price-lists/${pl.body.id as string}`, { version: 0, archived: true }))
+        .status,
+    ).toBe(200);
+    expect(err(await e.master.patch(`/admin/wholesale-customers/${id}`, { version: 1, archived: false }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const un = await e.master.patch(`/admin/wholesale-customers/${id}`, {
+      version: 1,
+      archived: false,
+      price_list_id: null,
+    });
+    expect(un.status).toBe(200);
+
+    // còn nợ ⇒ không lưu trữ; lọc khách còn nợ hiện cả khách đã lưu trữ
+    await e.db.q(`ALTER TABLE core.wholesale_customers DISABLE TRIGGER USER`);
+    await e.db.q(`UPDATE core.wholesale_customers SET balance_amount = 50000 WHERE id = $1`, [id]);
+    await e.db.q(`ALTER TABLE core.wholesale_customers ENABLE TRIGGER USER`);
+    expect(err(await e.master.patch(`/admin/wholesale-customers/${id}`, { version: 2, archived: true }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const debt = await e.master.get('/admin/wholesale-customers?with_debt=true');
+    expect(debt.body.items.map((x: { id: string }) => x.id)).toEqual([id]);
+
+    // bản mã gắn đúng dòng: chép sang khách khác ⇒ giải mã lỗi; không gian tra cứu khác nhà cung cấp
+    const other = await e.master.post('/admin/wholesale-customers', { name: 'Khách khác' });
+    await e.db.q(
+      `UPDATE core.wholesale_customers o SET phone_enc = s.phone_enc, phone_hash = s.phone_hash
+       FROM core.wholesale_customers s WHERE s.id = $1 AND o.id = $2`,
+      [id, other.body.id as string],
+    );
+    expect((await e.master.get(`/admin/wholesale-customers/${other.body.id as string}`)).status).toBe(500);
+    const sup = await e.master.post('/admin/suppliers', {
+      code: `N${e.hex()}`,
+      name: 'x',
+      type: 'FARM',
+      phone: '0987 000 111',
+    });
+    const [h] = await e.db.q(
+      `SELECT (SELECT phone_hash FROM core.suppliers WHERE id = $1) = (SELECT phone_hash FROM core.wholesale_customers WHERE id = $2) AS same`,
+      [sup.body.id as string, id],
+    );
+    expect(h?.['same']).toBe(false);
+
+    // PATCH bảng giá sai loại giá / dịch vụ; cửa hàng trưởng không sửa được
+    const kg = await newSku('WEIGHT');
+    const svc = await newSku('SERVICE');
+    const p2 = await e.master.post('/admin/wholesale-price-lists', { name: 'P2', valid_from: '2026-01-01' });
+    for (const items of [[{ sku_id: kg.id, price_per_unit: 1000 }], [{ sku_id: svc.id, price_per_unit: 1000 }]])
+      expect(
+        err(await e.master.patch(`/admin/wholesale-price-lists/${p2.body.id as string}`, { version: 0, items })),
+      ).toEqual([400, 'INVALID_REQUEST']);
+    const sm = await e.storeManager();
+    expect(err(await sm.patch(`/admin/wholesale-customers/${id}`, { version: 2, name: 'y' }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    expect(
+      err(await sm.patch(`/admin/wholesale-price-lists/${p2.body.id as string}`, { version: 0, name: 'y' })),
+    ).toEqual([403, 'ACTION_FORBIDDEN']);
+  });
 });

@@ -23,6 +23,10 @@ export function wholesaleDbError(err: unknown): unknown {
   const code = (err as { code?: unknown }).code;
   if (s === '23505' || code === 'P2002')
     return new AppError('VERSION_CONFLICT', 'Dữ liệu trùng với bản ghi đã có', { reason: 'UNIQUE' });
+  if (s === '23503')
+    return new AppError('INVALID_REQUEST', 'Dữ liệu liên quan không tồn tại hoặc đang được dùng', {
+      reason: 'FOREIGN_KEY',
+    });
   if (s === '23514') {
     const msg = originalMessage(err) ?? '';
     const own = OWN_RAISE.exec(msg.split('\n')[0] ?? '');
@@ -48,10 +52,12 @@ export async function wholesaleWrite<T>(fn: () => Promise<T>): Promise<T> {
 
 /** Số thứ tự không theo ngày (mã khách KS{n}, bảng giá BGS{n}) — bộ đếm `code_sequences` ngày cố định; khóa CUỐI (ERD §6.2). */
 export async function nextSerial(tx: Tx['tx'], scope: 'KS' | 'BGS'): Promise<string> {
-  const rows = await tx.$queryRaw<{ n: number }[]>`
+  const rows = await wholesaleWrite(
+    () => tx.$queryRaw<{ n: number }[]>`
     INSERT INTO core.code_sequences (scope, day, next) VALUES (${scope}, '2000-01-01'::date, 2)
     ON CONFLICT (scope, day) DO UPDATE SET next = core.code_sequences.next + 1
-    RETURNING next - 1 AS n`;
+    RETURNING next - 1 AS n`,
+  );
   return `${scope}${String(Number(rows[0]?.n)).padStart(4, '0')}`;
 }
 

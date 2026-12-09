@@ -54,7 +54,8 @@ export function normalizeSupplierPhone(raw: string): string | null {
 }
 
 /** Che SĐT: giữ mã nước + 3 số cuối (`+84•••••••123`) */
-const maskPhone = (e164: string) => `${e164.slice(0, 3)}${'•'.repeat(Math.max(0, e164.length - 6))}${e164.slice(-3)}`;
+export const maskPhone = (e164: string) =>
+  `${e164.slice(0, 3)}${'•'.repeat(Math.max(0, e164.length - 6))}${e164.slice(-3)}`;
 /** Che số tài khoản: 4 số cuối (số ngắn hơn 10 chữ số: 2 số cuối) */
 const maskAccount = (n: string) => `••••${n.slice(n.length >= 10 ? -4 : -2)}`;
 

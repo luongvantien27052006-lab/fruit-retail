@@ -203,7 +203,7 @@ export class WholesaleCustomersService {
         where: { customerId: id, status: { in: ['DRAFT', 'CONFIRMED', 'PICKING', 'READY', 'DELIVERING'] } },
       });
       if (open > 0)
-        throw invalid('Khách sỉ còn đơn chưa xong — hủy hoặc giao xong trước khi lưu trữ', { field: 'archived' });
+        throw invalid('Khách sỉ còn đơn chưa xong — xóa đơn tạm, hủy hoặc giao xong các đơn trước khi lưu trữ', { field: 'archived' });
     }
     if (b.archived === true && !before.archivedAt && before.balanceAmount !== 0n)
       throw invalid('Khách sỉ còn công nợ (hoặc tiền trả trước) — đối soát về 0 trước khi lưu trữ', {

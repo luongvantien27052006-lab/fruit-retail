@@ -20229,7 +20229,9 @@ components:
             $ref: '#/components/schemas/WholesaleOrderLineInput'
     WholesaleOrderUpdateRequest:
       type: object
-      description: 'Đơn tạm: sửa mọi trường, `lines` thay toàn bộ dòng. Đã xác nhận / đang soạn / soạn xong: chỉ thông tin giao + ghi chú.'
+      description: >-
+        Đơn tạm: sửa mọi trường, `lines` thay toàn bộ dòng (giá bảng giá chụp lúc lên dòng — đổi ngày giao không tính lại
+        giá; gửi lại `lines` để lấy giá theo ngày mới). Đã xác nhận / đang soạn / soạn xong: chỉ thông tin giao + ghi chú.
       required: [version]
       minProperties: 2
       additionalProperties: false
@@ -20256,7 +20258,9 @@ components:
             $ref: '#/components/schemas/WholesaleOrderLineInput'
     WholesaleOrderConfirmRequest:
       type: object
-      description: 'Vượt hạn mức / có nợ quá hạn ⇒ lần đầu 422 APPROVAL_REQUIRED (details = WholesaleCredit); Master gửi lại kèm lý do.'
+      description: >-
+        Chỉ Master xác nhận (máy trạng thái). Vượt hạn mức / có nợ quá hạn ⇒ 422 APPROVAL_REQUIRED, details = các trường
+        của WholesaleCredit + `reason: CREDIT_LIMIT`; gửi lại kèm `credit_override_reason`.
       required: [version]
       additionalProperties: false
       properties:

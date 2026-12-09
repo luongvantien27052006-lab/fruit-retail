@@ -198,6 +198,13 @@ export class WholesaleCustomersService {
     // khách đang hoạt động không được gắn bảng giá đã lưu trữ — kể cả khi bỏ lưu trữ khách mà không đổi bảng giá
     if (!archivedAfter && listAfter && (listAfter !== before.priceListId || before.archivedAt !== null))
       await this.assertPriceList(listAfter);
+    if (b.archived === true && !before.archivedAt) {
+      const open = await this.tx.wholesaleOrder.count({
+        where: { customerId: id, status: { in: ['DRAFT', 'CONFIRMED', 'PICKING', 'READY', 'DELIVERING'] } },
+      });
+      if (open > 0)
+        throw invalid('Khách sỉ còn đơn chưa xong — hủy hoặc giao xong trước khi lưu trữ', { field: 'archived' });
+    }
     if (b.archived === true && !before.archivedAt && before.balanceAmount !== 0n)
       throw invalid('Khách sỉ còn công nợ (hoặc tiền trả trước) — đối soát về 0 trước khi lưu trữ', {
         field: 'archived',

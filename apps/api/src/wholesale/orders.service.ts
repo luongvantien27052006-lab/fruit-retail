@@ -86,6 +86,8 @@ export function wholesaleTotal(sub: bigint, bps: number | null, amt: bigint | nu
 
 /** Trạng thái còn "mở" (chưa giao xong, chưa hủy) — tính vào mức nợ dự kiến khi xét hạn mức (T15) */
 const OPEN = ['CONFIRMED', 'PICKING', 'READY', 'DELIVERING'] as const;
+/** trần tiền một đơn (100 tỉ đồng) — giữ số trả về trong vùng số nguyên chính xác của JSON */
+const MAX_TOTAL = 100_000_000_000n;
 
 /**
  * Đơn sỉ (CP16 lát 3, §9.1–§9.3): lên đơn tạm (giá từ bảng giá của khách; sửa giá có nhật ký), xác nhận (cảnh báo tồn,
@@ -352,11 +354,17 @@ export class WholesaleOrdersService {
         if (!su || su.skuId !== s.id) throw invalid('Đơn vị đặt không thuộc mặt hàng', { field });
         if (su.archivedAt) throw invalid('Đơn vị đặt đã lưu trữ', { field });
         if (!l.unit_qty) throw invalid('Thiếu số lượng theo đơn vị đặt', { field });
-        // chưa ghi số đặt theo đơn vị gốc ⇒ quy đổi theo hệ số của đơn vị đặt
+        const fixed = su.factorG !== null || su.factorUnits !== null;
+        const fg = BigInt((su.factorG ?? 0) * l.unit_qty);
+        const fu = (su.factorUnits ?? 0) * l.unit_qty;
         if (!l.ordered_g && !l.ordered_units) {
-          g = BigInt((su.factorG ?? 0) * l.unit_qty);
-          u = (su.factorUnits ?? 0) * l.unit_qty;
-        }
+          // chưa ghi số đặt theo đơn vị gốc ⇒ quy đổi theo hệ số của đơn vị đặt
+          if (!fixed) throw invalid('Đơn vị đặt không có hệ số cố định — ghi số gam / số đơn vị đặt', { field });
+          g = fg;
+          u = fu;
+        } else if (fixed && (g !== fg || u !== fu))
+          // có hệ số cố định ⇒ số gốc phải khớp, tránh "3 thùng" mà chỉ 1.000 g
+          throw invalid('Số đặt theo đơn vị gốc không khớp số lượng theo đơn vị đặt', { field });
       } else if (l.unit_qty) throw invalid('Có số lượng theo đơn vị đặt nhưng thiếu đơn vị đặt', { field });
       if (perKg ? g <= 0n : u <= 0 || g !== 0n)
         throw invalid(
@@ -473,10 +481,10 @@ export class WholesaleOrdersService {
   // ───────── ghi ─────────
 
   async create(b: OrderCreate) {
-    // khách: FOR SHARE — chặn lưu trữ song song (lưu trữ khóa FOR NO KEY UPDATE)
+    // khách: FOR NO KEY UPDATE trước (CP16 §1) — chặn lưu trữ song song, đồng nhất thứ tự khóa
     const [c] = await this.tx.$queryRaw<{ archived: boolean; address_enc: Uint8Array | null }[]>`
       SELECT archived_at IS NOT NULL AS archived, address_enc FROM core.wholesale_customers
-       WHERE id = ${b.customer_id}::uuid FOR SHARE`;
+       WHERE id = ${b.customer_id}::uuid FOR NO KEY UPDATE`;
     if (!c) throw invalid('Không tìm thấy khách sỉ', { field: 'customer_id' });
     if (c.archived) throw invalid('Khách sỉ đã lưu trữ', { field: 'customer_id' });
     await this.assertLocation(b.location_id);
@@ -542,6 +550,7 @@ export class WholesaleOrdersService {
   async update(id: string, b: OrderUpdate) {
     const before = await this.lock(id, b.version);
     const draft = before.status === 'DRAFT';
+    if (draft && before.customer.archivedAt) throw invalid('Khách sỉ đã lưu trữ', { field: 'customer_id' });
     if (!['DRAFT', 'CONFIRMED', 'PICKING', 'READY'].includes(before.status))
       throw new AppError('INVALID_STATE_TRANSITION', 'Đơn đã xuất — không sửa được', { status: before.status });
     const money =
@@ -641,9 +650,12 @@ export class WholesaleOrdersService {
       throw new AppError('INVALID_STATE_TRANSITION', 'Chỉ xác nhận được đơn tạm', { status: o.status });
     if (o.customer.archivedAt) throw invalid('Khách sỉ đã lưu trữ', { field: 'customer_id' });
     if (!o.lines.length) throw invalid('Đơn chưa có dòng hàng', { field: 'lines' });
-    const total = this.estimate(o);
-    const credit = await this.credit(o.customerId, o.id, total);
     const p = this.principal();
+    // máy trạng thái: DRAFT → CONFIRMED chỉ Master (kể cả người được cấp riêng quyền sửa đơn sỉ)
+    if (p.userType !== 'MASTER') throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được xác nhận đơn sỉ');
+    const total = this.estimate(o);
+    if (total > MAX_TOTAL) throw invalid('Tiền dự kiến của đơn vượt mức cho phép', { field: 'lines' });
+    const credit = await this.credit(o.customerId, o.id, total);
     const reason = b.credit_override_reason;
     if (credit.needs_override && !reason)
       throw new AppError(
@@ -655,8 +667,6 @@ export class WholesaleOrdersService {
       );
     if (reason && !credit.needs_override)
       throw invalid('Đơn không vượt hạn mức — không cần lý do xác nhận vượt', { field: 'credit_override_reason' });
-    if (reason && p.userType !== 'MASTER')
-      throw new AppError('ACTION_FORBIDDEN', 'Chỉ Master được xác nhận đơn vượt hạn mức công nợ');
     await wholesaleWrite(() =>
       this.tx.wholesaleOrder.update({
         where: { id },

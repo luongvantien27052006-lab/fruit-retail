@@ -322,4 +322,29 @@ describe('Đơn sỉ (CP16 lát 3)', () => {
       ),
     ).toEqual([403, 'ACTION_FORBIDDEN']);
   });
+
+  it('sửa theo review: chỉ Master xác nhận; xác nhận song song không cùng lọt hạn mức; khách còn đơn không lưu trữ; số gốc khớp thùng', async () => {
+    const c = await customer({ credit_limit: 500_000 });
+    const sm = await e.storeManager({ grants: ['wholesale:write'] });
+    const a = (await create(c, [{ sku_id: grape, ordered_g: 8000 }])).body as Order; // 360.000
+    const b = (await create(c, [{ sku_id: grape, ordered_g: 8000 }])).body as Order; // 360.000
+    expect(err(await sm.post(`/admin/wholesale-orders/${a.id}/confirm`, { version: 0 }))).toEqual([
+      403,
+      'ACTION_FORBIDDEN',
+    ]);
+    const rs = await Promise.all(
+      [a, b].map((o) => e.master.post(`/admin/wholesale-orders/${o.id}/confirm`, { version: 0 })),
+    );
+    expect(rs.map((r) => r.status).sort()).toEqual([200, 422]);
+    expect(err(await e.master.patch(`/admin/wholesale-customers/${c}`, { version: 0, archived: true }))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    expect(err(await create(c, [{ sku_id: grape, sku_unit_id: box, unit_qty: 3, ordered_g: 1000 }]))).toEqual([
+      400,
+      'INVALID_REQUEST',
+    ]);
+    const ok = await create(c, [{ sku_id: grape, sku_unit_id: box, unit_qty: 3, ordered_g: 15000 }]);
+    expect(ok.status).toBe(201);
+  });
 });

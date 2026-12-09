@@ -308,6 +308,7 @@ model Location {
   stocktakes      Stocktake[]
   spoilageLogs    SpoilageLog[]
   internalUses    InternalUseLog[]
+  wholesaleOrders WholesaleOrder[]
 
   @@unique([storeId, code])
   @@unique([warehouseId, code])
@@ -402,6 +403,8 @@ model Sku {
   product                 Product              @relation(fields: [productId], references: [id])
   units                   SkuUnit[]
   storePrices             StorePrice[]
+  wholesalePrices         WholesalePriceItem[]
+  wholesaleLines          WholesaleOrderLine[]
   priceChanges            PriceChangeLog[]
   defaultLocations        SkuDefaultLocation[]
   suppliers               SupplierSku[]
@@ -423,25 +426,26 @@ model Sku {
 /// Đơn vị bán/mua dùng chung tồn (§21.3.1). Đúng một cách quy đổi: factor_g (tồn gram) | factor_units (tồn đếm) |
 /// is_variable (thùng/sọt danh nghĩa — cân thực khi nhận, chỉ để mua). Khớp kiểu bán của SKU kiểm bằng trigger.
 model SkuUnit {
-  id           String             @id @db.Uuid
-  skuId        String             @map("sku_id") @db.Uuid
-  unitCode     String             @map("unit_code")
+  id             String               @id @db.Uuid
+  skuId          String               @map("sku_id") @db.Uuid
+  unitCode       String               @map("unit_code")
   /// nhãn hiển thị, vd. "Hộp 500 g", "Thùng ~5 kg"
-  name         String
-  factorG      Int?               @map("factor_g")
-  factorUnits  Int?               @map("factor_units")
-  isVariable   Boolean            @default(false) @map("is_variable")
-  forSale      Boolean            @default(false) @map("for_sale")
-  forPurchase  Boolean            @default(false) @map("for_purchase")
-  barcode      String?
-  pricePerUnit BigInt?            @map("price_per_unit")
-  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  archivedAt   DateTime?          @map("archived_at") @db.Timestamptz(6)
-  sku          Sku                @relation(fields: [skuId], references: [id])
-  unit         Unit               @relation(fields: [unitCode], references: [code])
-  priceChanges PriceChangeLog[]
-  receiptLines GoodsReceiptLine[]
+  name           String
+  factorG        Int?                 @map("factor_g")
+  factorUnits    Int?                 @map("factor_units")
+  isVariable     Boolean              @default(false) @map("is_variable")
+  forSale        Boolean              @default(false) @map("for_sale")
+  forPurchase    Boolean              @default(false) @map("for_purchase")
+  barcode        String?
+  pricePerUnit   BigInt?              @map("price_per_unit")
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  archivedAt     DateTime?            @map("archived_at") @db.Timestamptz(6)
+  sku            Sku                  @relation(fields: [skuId], references: [id])
+  unit           Unit                 @relation(fields: [unitCode], references: [code])
+  priceChanges   PriceChangeLog[]
+  receiptLines   GoodsReceiptLine[]
+  wholesaleLines WholesaleOrderLine[]
 
   /// đích FK composite (sku_unit_id, sku_id) của các dòng bán/mua (ERD §6.1)
   @@unique([id, skuId])
@@ -855,6 +859,7 @@ model InventoryBatch {
   stocktakeLines    StocktakeLine[]
   spoilageLines     SpoilageLine[]
   internalUseLines  InternalUseLine[]
+  wholesalePicks    WholesaleOrderPick[]
 
   @@index([skuId, expiryDate])
   @@index([status])
@@ -1852,5 +1857,279 @@ model InternalUseLine {
   @@unique([internalUseId, batchId])
   @@index([batchId])
   @@map("internal_use_lines")
+  @@schema("core")
+}
+
+// ───────────────────────────── M16 — Bán sỉ & công nợ khách sỉ (CP16) ─────────────────────────────
+
+enum WholesaleOrderStatus {
+  DRAFT
+  CONFIRMED
+  PICKING
+  READY
+  DELIVERING
+  DELIVERED
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+
+  @@schema("core")
+}
+
+/// loại bút toán sổ công nợ khách sỉ; số tiền có dấu (+ tăng nợ, − giảm nợ)
+enum ReceivableEntryType {
+  OPENING // công nợ đầu kỳ (±)
+  INVOICE // phát sinh khi đơn giao xong (+)
+  PAYMENT // khách trả (−)
+  REFUND // trả lại tiền thừa / tiền cọc cho khách (+)
+  ADJUSTMENT // điều chỉnh có lý do, chỉ Master (±)
+  REVERSAL // đảo một bút toán ghi nhầm (= −bút toán gốc)
+
+  @@schema("core")
+}
+
+enum ReceivablePaymentMethod {
+  CASH
+  BANK_TRANSFER
+  OTHER
+
+  @@schema("core")
+}
+
+enum WholesaleDeliveryMethod {
+  SELF_PICKUP // khách tự lấy
+  INTERNAL_SHIPPER // shipper nhà
+  OTHER // bên giao khác (ghi tên)
+
+  @@schema("core")
+}
+
+/// Bảng giá sỉ theo nhóm khách (§9.6)
+model WholesalePriceList {
+  id         String               @id @db.Uuid
+  /// BGS{số}
+  code       String               @unique
+  name       String
+  note       String?
+  validFrom  DateTime             @map("valid_from") @db.Date
+  validTo    DateTime?            @map("valid_to") @db.Date
+  version    Int                  @default(0)
+  createdBy  String               @map("created_by") @db.Uuid
+  createdAt  DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  archivedAt DateTime?            @map("archived_at") @db.Timestamptz(6)
+  items      WholesalePriceItem[]
+  customers  WholesaleCustomer[]
+
+  @@map("wholesale_price_lists")
+  @@schema("core")
+}
+
+model WholesalePriceItem {
+  id           String             @id @db.Uuid
+  priceListId  String             @map("price_list_id") @db.Uuid
+  skuId        String             @map("sku_id") @db.Uuid
+  /// giá / kg (hàng tính theo cân) hoặc giá / đơn vị (hàng đếm) — đúng một cột theo kiểu bán của mặt hàng
+  pricePerKg   BigInt?            @map("price_per_kg")
+  pricePerUnit BigInt?            @map("price_per_unit")
+  minQtyG      BigInt             @default(0) @map("min_qty_g")
+  minUnits     Int                @default(0) @map("min_units")
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  priceList    WholesalePriceList @relation(fields: [priceListId], references: [id], onDelete: Cascade)
+  sku          Sku                @relation(fields: [skuId], references: [id])
+
+  @@unique([priceListId, skuId])
+  @@index([skuId])
+  @@map("wholesale_price_items")
+  @@schema("core")
+}
+
+/// Khách sỉ / doanh nghiệp (§4.7). SĐT mã hóa (ADR-015); số dư công nợ chỉ trigger ghi (= Σ sổ công nợ)
+model WholesaleCustomer {
+  id               String                @id @db.Uuid
+  /// KS{số}
+  code             String                @unique
+  name             String
+  contactName      String?               @map("contact_name")
+  phoneEnc         Bytes?                @map("phone_enc")
+  phoneHash        Bytes?                @map("phone_hash")
+  /// địa chỉ mã hóa AES-256-GCM (ADR-015)
+  addressEnc       Bytes?                @map("address_enc")
+  taxCode          String?               @map("tax_code")
+  priceListId      String?               @map("price_list_id") @db.Uuid
+  /// hạn mức công nợ (đồng); trống = không giới hạn
+  creditLimit      BigInt?               @map("credit_limit")
+  paymentTermsDays Int                   @default(0) @map("payment_terms_days")
+  note             String?
+  balanceAmount    BigInt                @default(0) @map("balance_amount")
+  version          Int                   @default(0)
+  createdBy        String                @map("created_by") @db.Uuid
+  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  archivedAt       DateTime?             @map("archived_at") @db.Timestamptz(6)
+  priceList        WholesalePriceList?   @relation(fields: [priceListId], references: [id])
+  orders           WholesaleOrder[]
+  receivables      WholesaleReceivable[]
+
+  @@index([phoneHash])
+  @@index([priceListId])
+  @@map("wholesale_customers")
+  @@schema("core")
+}
+
+/// Đơn bán sỉ (§9) — máy trạng thái wholesale_order.json
+model WholesaleOrder {
+  id                   String                       @id @db.Uuid
+  /// DS{yyMMdd}-{số}
+  code                 String                       @unique
+  customerId           String                       @map("customer_id") @db.Uuid
+  locationId           String                       @map("location_id") @db.Uuid
+  status               WholesaleOrderStatus         @default(DRAFT)
+  deliveryDate         DateTime?                    @map("delivery_date") @db.Date
+  deliveryWindow       String?                      @map("delivery_window")
+  deliveryAddressEnc   Bytes?                       @map("delivery_address_enc")
+  recipientName        String?                      @map("recipient_name")
+  recipientPhoneEnc    Bytes?                       @map("recipient_phone_enc")
+  /// chiết khấu trên tổng đơn: phần vạn hoặc số tiền (tối đa một)
+  discountBps          Int?                         @map("discount_bps")
+  discountAmount       BigInt?                      @map("discount_amount")
+  shippingFee          BigInt                       @default(0) @map("shipping_fee")
+  packingFee           BigInt                       @default(0) @map("packing_fee")
+  /// tiền dự kiến theo số đặt (chốt khi xác nhận); tiền thực theo cân (chốt khi soạn xong — T14)
+  estimatedTotal       BigInt?                      @map("estimated_total")
+  actualSubtotal       BigInt?                      @map("actual_subtotal")
+  actualTotal          BigInt?                      @map("actual_total")
+  /// đã phân bổ từ các khoản thu (chỉ hàm phân bổ ghi)
+  paidAmount           BigInt                       @default(0) @map("paid_amount")
+  dueDate              DateTime?                    @map("due_date") @db.Date
+  creditOverrideBy     String?                      @map("credit_override_by") @db.Uuid
+  creditOverrideReason String?                      @map("credit_override_reason")
+  deliveryMethod       WholesaleDeliveryMethod?     @map("delivery_method")
+  deliveryParty        String?                      @map("delivery_party")
+  note                 String?
+  version              Int                          @default(0)
+  createdBy            String                       @map("created_by") @db.Uuid
+  createdAt            DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime                     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  confirmedAt          DateTime?                    @map("confirmed_at") @db.Timestamptz(6)
+  confirmedBy          String?                      @map("confirmed_by") @db.Uuid
+  pickingAt            DateTime?                    @map("picking_at") @db.Timestamptz(6)
+  pickingBy            String?                      @map("picking_by") @db.Uuid
+  readyAt              DateTime?                    @map("ready_at") @db.Timestamptz(6)
+  readyBy              String?                      @map("ready_by") @db.Uuid
+  dispatchedAt         DateTime?                    @map("dispatched_at") @db.Timestamptz(6)
+  dispatchedBy         String?                      @map("dispatched_by") @db.Uuid
+  deliveredAt          DateTime?                    @map("delivered_at") @db.Timestamptz(6)
+  deliveredBy          String?                      @map("delivered_by") @db.Uuid
+  paidAt               DateTime?                    @map("paid_at") @db.Timestamptz(6)
+  cancelledAt          DateTime?                    @map("cancelled_at") @db.Timestamptz(6)
+  cancelledBy          String?                      @map("cancelled_by") @db.Uuid
+  cancelReason         String?                      @map("cancel_reason")
+  customer             WholesaleCustomer            @relation(fields: [customerId], references: [id])
+  location             Location                     @relation(fields: [locationId], references: [id])
+  lines                WholesaleOrderLine[]
+  picks                WholesaleOrderPick[]
+  receivables          WholesaleReceivable[]
+  allocations          WholesalePaymentAllocation[]
+
+  @@index([status, createdAt])
+  @@index([customerId, status])
+  @@index([locationId, status])
+  @@map("wholesale_orders")
+  @@schema("core")
+}
+
+model WholesaleOrderLine {
+  id           String               @id @db.Uuid
+  orderId      String               @map("order_id") @db.Uuid
+  lineNo       Int                  @map("line_no")
+  skuId        String               @map("sku_id") @db.Uuid
+  /// đơn vị khách đặt (thùng / hộp…) + số lượng theo đơn vị đó — chỉ để hiển thị / in
+  skuUnitId    String?              @map("sku_unit_id") @db.Uuid
+  unitQty      Int?                 @map("unit_qty")
+  /// số đặt theo đơn vị gốc (gam / đơn vị)
+  orderedG     BigInt               @default(0) @map("ordered_g")
+  orderedUnits Int                  @default(0) @map("ordered_units")
+  /// giá chốt trên dòng (giá / kg hoặc giá / đơn vị theo kiểu bán); giá bảng giá lúc thêm dòng để thấy sửa giá
+  pricePerKg   BigInt?              @map("price_per_kg")
+  pricePerUnit BigInt?              @map("price_per_unit")
+  listPrice    BigInt?              @map("list_price")
+  specNote     String?              @map("spec_note")
+  /// số thực theo cân (Σ lô soạn) + thành tiền — chốt khi soạn xong
+  actualG      BigInt?              @map("actual_g")
+  actualUnits  Int?                 @map("actual_units")
+  amount       BigInt?
+  createdAt    DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  order        WholesaleOrder       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  sku          Sku                  @relation(fields: [skuId], references: [id])
+  skuUnit      SkuUnit?             @relation(fields: [skuUnitId, skuId], references: [id, skuId], onDelete: Restrict)
+  picks        WholesaleOrderPick[]
+
+  @@unique([orderId, lineNo])
+  @@index([skuId])
+  @@map("wholesale_order_lines")
+  @@schema("core")
+}
+
+/// Lô soạn cho một dòng (cân thực theo lô) — trừ kho khi xuất
+model WholesaleOrderPick {
+  id        String             @id @db.Uuid
+  orderId   String             @map("order_id") @db.Uuid
+  lineId    String             @map("line_id") @db.Uuid
+  batchId   String             @map("batch_id") @db.Uuid
+  qtyG      BigInt             @default(0) @map("qty_g")
+  qtyUnits  Int                @default(0) @map("qty_units")
+  weighedBy String             @map("weighed_by") @db.Uuid
+  weighedAt DateTime           @default(now()) @map("weighed_at") @db.Timestamptz(6)
+  order     WholesaleOrder     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  line      WholesaleOrderLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  batch     InventoryBatch     @relation(fields: [batchId], references: [id])
+
+  @@unique([lineId, batchId])
+  @@index([orderId])
+  @@index([batchId])
+  @@map("wholesale_order_picks")
+  @@schema("core")
+}
+
+/// Sổ công nợ khách sỉ — CHỈ THÊM (§9.5); số dư khách = Σ amount
+model WholesaleReceivable {
+  id           String                       @id @db.Uuid
+  customerId   String                       @map("customer_id") @db.Uuid
+  entryType    ReceivableEntryType          @map("entry_type")
+  /// có dấu: + tăng nợ, − giảm nợ
+  amount       BigInt
+  orderId      String?                      @map("order_id") @db.Uuid
+  method       ReceivablePaymentMethod?
+  reference    String?
+  note         String?
+  reversalOfId String?                      @unique @map("reversal_of_id") @db.Uuid
+  occurredOn   DateTime                     @map("occurred_on") @db.Date
+  createdBy    String                       @map("created_by") @db.Uuid
+  createdAt    DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  customer     WholesaleCustomer            @relation(fields: [customerId], references: [id])
+  order        WholesaleOrder?              @relation(fields: [orderId], references: [id])
+  reversalOf   WholesaleReceivable?         @relation("ReceivableReversal", fields: [reversalOfId], references: [id])
+  reversedBy   WholesaleReceivable?         @relation("ReceivableReversal")
+  allocations  WholesalePaymentAllocation[]
+
+  @@index([customerId, occurredOn])
+  @@index([orderId])
+  @@map("wholesale_receivables")
+  @@schema("core")
+}
+
+/// Phân bổ khoản thu cho đơn (đơn chỉ định trước, còn lại theo đơn giao sớm nhất) — chỉ hàm phân bổ ghi
+model WholesalePaymentAllocation {
+  paymentId String              @map("payment_id") @db.Uuid
+  orderId   String              @map("order_id") @db.Uuid
+  amount    BigInt
+  payment   WholesaleReceivable @relation(fields: [paymentId], references: [id])
+  order     WholesaleOrder      @relation(fields: [orderId], references: [id])
+
+  @@id([paymentId, orderId])
+  @@index([orderId])
+  @@map("wholesale_payment_allocations")
   @@schema("core")
 }

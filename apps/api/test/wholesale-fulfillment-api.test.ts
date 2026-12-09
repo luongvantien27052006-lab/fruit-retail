@@ -415,7 +415,7 @@ describe('Soạn + giao đơn sỉ (CP16 lát 4)', () => {
     await e.db.q(`UPDATE core.inventory_batches SET stop_sell_app_date = NULL WHERE id = $1`, [late]);
     a = await post(a, 'repick', { reason: 'Đổi lô' });
     a = await post(a, 'ready');
-    a = await post(a, 'dispatch', { delivery_method: 'INTERNAL_SHIPPER' });
+    await post(a, 'dispatch', { delivery_method: 'INTERNAL_SHIPPER' });
     expect(await bal(late)).toBe(before - 900);
     await reconciled();
   });
@@ -451,7 +451,7 @@ describe('Soạn + giao đơn sỉ (CP16 lát 4)', () => {
     expect(err(bad)).toEqual([400, 'INVALID_REQUEST']);
     o = await weigh(o, line, [{ batch_id: pine, qty_g: 2000, qty_units: 2 }]);
     o = await post(o, 'ready');
-    o = await post(o, 'dispatch', { delivery_method: 'INTERNAL_SHIPPER' });
+    await post(o, 'dispatch', { delivery_method: 'INTERNAL_SHIPPER' });
     const [b] = await e.db.q(`SELECT status::text AS s FROM core.inventory_batches WHERE id = $1`, [pine]);
     expect(b?.['s']).toBe('DEPLETED');
     await reconciled();

@@ -9881,7 +9881,7 @@ paths:
           schema:
             type: boolean
             default: false
-            description: 'chỉ khách còn nợ'
+            description: 'chỉ khách còn nợ — gồm cả khách đã lưu trữ'
         - name: limit
           in: query
           required: false
